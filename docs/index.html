@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0c171b"><title>freedesktop • 个人远控</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#091316;color:#e6f5f4;font:15px/1.5 system-ui,"Microsoft Yahei",sans-serif;overscroll-behavior:none}
+button,input,select{font:inherit;color:inherit;border:1px solid #365156;background:#192e32;min-height:42px;border-radius:10px;padding:7px 13px}button,select{cursor:pointer;touch-action:manipulation}button:hover{border-color:#52ccba}button:active{transform:scale(.98)}button.primary,button.on{background:#74e2bc;color:#04231c;font-weight:650;border-color:transparent}
+input:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid #86ebd9;outline-offset:2px}
+[hidden]{display:none!important}.logo{display:flex;align-items:center;gap:12px;font-size:20px;font-weight:700;letter-spacing:2px}.glyph{height:29px;width:35px;color:#71deb8;display:inline-block}
+#gate{min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:radial-gradient(ellipse at 35% 0,#133c3d,transparent 64%);padding:18px}
+form{width:min(420px,100%);padding:30px;border-radius:22px;background:#112328;border:1px solid #30484a;box-shadow:0 20px 75px #0003}h1{font-size:26px;margin:30px 0 4px}p{color:#a6c1c0;overflow-wrap:anywhere}#host{font-size:13px;margin:0 0 26px}label{display:block;color:#c4d9db;font-size:14px}#pin{width:100%;margin:8px 0 14px;letter-spacing:1.5px;padding:13px;font-size:17px;background:#07181b}#go{width:100%;min-height:48px}#err{margin:8px 0 0;color:#ffbd9d;font-size:14px}#room{height:100vh;height:100dvh;display:flex;flex-direction:column}
+header,footer,#composer{display:flex;align-items:center;gap:9px;background:#122529;padding:10px 14px;flex-shrink:0}header{font-size:14px;flex-wrap:wrap}header b{max-width:24vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#route{color:#86e5c6}#stats{color:#bdd3d4;font:13px ui-monospace,monospace}#bye{margin-left:auto;color:#ffb09b;background:#35262a;border-color:#5e3c40}
+#stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#030a0c;overflow:hidden;position:relative}
+video{display:block;max-width:100%;max-height:100%;width:auto;height:auto;aspect-ratio:var(--ratio);touch-action:none;user-select:none;cursor:default}
+#stage.live video{cursor:crosshair}#tip{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);background:#152b31ec;border:1px solid #335154;border-radius:20px;padding:7px 16px;pointer-events:none;text-align:center;white-space:nowrap}
+footer{overflow-x:auto;white-space:nowrap}footer>*{flex-shrink:0}#composer{border-top:1px solid #284247}#typed{flex:1;min-width:0}#mode{margin-left:auto}
+@media(max-width:650px),(max-height:510px){header,footer,#composer{gap:6px;padding:6px 8px}header{font-size:12px}button,select{font-size:13px;padding:5px 10px;min-height:38px}#stats{font-size:12px}.glyph{width:26px}}
+</style></head><body>
+<div id="gate"><form id="connect"><div class="logo"><svg class="glyph" viewBox="0 0 40 32" fill="none" stroke="currentColor" stroke-width="2.6"><rect x="2" y="2" width="31" height="23" rx="5"/><path d="M10 30h16m-8-5v5"/><path d="M20 13l17 6-7 3-3 7z" fill="#112328"/></svg>freedesktop</div>
+<h1>连接 Ubuntu 桌面</h1><p id="host">仅直连 &nbsp;·&nbsp; WebRTC &nbsp;·&nbsp; 0.1.0 预览版</p>
+<label for="pin">输入主机窗口中的连接码</label><input id="pin" type="password" placeholder="粘贴 43 位连接码" autocomplete="off" spellcheck="false" required maxlength="64">
+<button id="go" class="primary">连接桌面</button><p id="err" role="alert"></p>
+<p style="font-size:13px;margin:20px 0 0">连接后先预览，点击「开始控制」才发送键鼠。<br>使用 ntfy.sh 交换加密的连接信息，使用 Cloudflare STUN 探测地址。两项服务可见网络地址及时间。请仅连接获准的设备。</p></form></div>
+<div id="room" hidden><header><b id="name"></b><span id="route">检测中</span><span id="stats"></span><button id="bye">断开</button></header>
+<main id="stage"><video id="screen" autoplay muted playsinline disablepictureinpicture></video><div id="tip">等待画面</div></main>
+<footer><button id="toggle" class="primary">开始控制</button><button id="rc">右键</button><button data-key="Enter">回车</button><button data-key="Backspace">退格</button><button data-key="Escape">Esc</button><button data-dir="3">上滚</button><button data-dir="-3">下滚</button>
+<select id="mode" aria-label="画面模式"><option value="0">流畅</option><option value="1" selected>均衡</option><option value="2">高码率</option></select><button id="full">全屏</button></footer></div>
+
+<script>
+'use strict';
+const utf=new TextEncoder(), dec=new TextDecoder();
+const hex=bytes=>Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+const bin=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+async function transform(data,method){
+  const stream=new Blob([data]).stream().pipeThrough(new method("deflate"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+async function identity(pin){
+  if(!/^[a-zA-Z0-9_-]{43}$/.test(pin))throw Error('请粘贴 Ubuntu 端显示的完整连接码');
+  const bytes=bin(pin.replace(/-/g,'+').replace(/_/g,'/')+'=');
+  const topic='freedesktop010'+hex(await crypto.subtle.digest("SHA-256",bytes)).slice(0,40);
+  const key=await crypto.subtle.importKey('raw',bytes,'AES-GCM',false,['encrypt','decrypt']);
+  return {key,topic,sid:hex(crypto.getRandomValues(new Uint8Array(16)))};
+}
+function validate(sdp){
+  if(/\btyp\s+relay\b/i.test(sdp))throw Error("检测到中继候选，已拒绝");
+  if(!sdp.includes('a=candidate:')||!sdp.includes('a=fingerprint:'))throw Error('缺少直连地址或证书指纹，请检查 WebRTC 权限和网络');
+}
+async function seal(id,sdp){
+  validate(sdp);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const body=JSON.stringify({t:Math.floor(Date.now()/1000),sid:id.sid,sdp});
+  const buf=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:utf.encode('offer')},id.key,await transform(utf.encode(body),CompressionStream));
+  const text=btoa(String.fromCharCode(...iv,...new Uint8Array(buf)));
+  if(text.length>4000)throw Error('连接信息过长，请减少闲置的网络适配器后重试');
+  return text;
+}
+async function unseal(id,data){
+  if(typeof data!=='string'||data.length>4000)return;
+  const raw=bin(data);
+  const buf=await crypto.subtle.decrypt({name:"AES-GCM",iv:raw.slice(0,12),additionalData:utf.encode('answer')},id.key,raw.slice(12));
+  const obj=JSON.parse(dec.decode(await transform(buf,DecompressionStream)));
+  if(obj.sid===id.sid && Math.abs(Date.now()/1000-obj.t)<90)return obj.sdp;
+}
+
+async function request(url,options){
+  try{return await fetch(url,options)}
+  catch(err){
+    if(options.signal.aborted)throw err;
+    await new Promise(resolve=>setTimeout(resolve,900));
+    return fetch(url,options);
+  }
+}
+async function exchange(s,id,text){
+  const url='https://ntfy.sh/'+id.topic;
+  const signal=s.cancel.signal;
+  const res=await request(url+'c/json',{signal,cache:'no-store',credentials:'omit'});
+  if(!res.ok)throw Error('配对服务订阅失败 HTTP '+res.status);
+  let buffer='',posted=false;
+  const reader=res.body.pipeThrough(new TextDecoderStream()).getReader();
+  while(true){
+    const {value,done}=await reader.read();
+    if(done)throw Error('配对服务连接已断开');
+    buffer+=value;
+    if(buffer.length>64000)throw Error('配对服务返回异常');
+    const lines=buffer.split('\n');buffer=lines.pop();
+    for(const line of lines){
+      if(!line.trim())continue;
+      const event=JSON.parse(line);
+      if(event.event==='open'&&!posted){
+        posted=true;
+        const sent=await request(url+'h?cache=no&firebase=no',{method:'POST',signal,body:text,credentials:'omit'});
+        if(!sent.ok)throw Error('配对请求发送失败 HTTP '+sent.status);
+        $('err').textContent='正在等待 Ubuntu 响应…';
+      }else if(event.event==='message'){
+        let sdp;
+        try{sdp=await unseal(id,event.message)}catch{continue}
+        if(sdp){validate(sdp);s.cancel.abort();return sdp}
+      }
+    }
+  }
+}
+
+const $=id=>document.getElementById(id), canvas=$('screen');
+let active=null, live=false, right=false, finger=null, painted=false, flashTimer;
+const send=data=>{if(active?.channel?.readyState==='open')active.channel.send(JSON.stringify(data))};
+const note=msg=>{clearTimeout(flashTimer);$('tip').textContent=msg;$('tip').hidden=false;flashTimer=setTimeout(()=>$('tip').hidden=true,2600)};
+function setControl(value){
+  live=value;finger=null;right=false;$('rc').classList.remove('on');
+  $('stage').classList.toggle('live',value);$('toggle').textContent=value?'暂停控制':'开始控制';
+  send(['enable',value]);
+}
+function release(){if(live)send(['release']);finger=null}
+function permitted(){if(!live)note('请先开启控制');return live}
+function fit(){
+  const w=canvas.videoWidth,h=canvas.videoHeight;if(!w||!h)return;
+  const stage=$('stage'),ratio=Math.min(stage.clientWidth/w,stage.clientHeight/h);
+  canvas.style.width=Math.floor(w*ratio)+'px';canvas.style.height=Math.floor(h*ratio)+'px';
+}
+new ResizeObserver(fit).observe($('stage'));
+canvas.onresize=fit;
+canvas.onloadeddata=()=>{painted=true;fit()};
+function finish(s,reason){
+  if(!s||s!==active)return;
+  release();active=null;setControl(false);
+  clearTimeout(s.deadline);clearInterval(s.timer);s.cancel.abort();s.pc?.close();
+  canvas.srcObject=null;painted=false;
+  $('room').hidden=true;$('gate').hidden=false;$('go').disabled=false;$('go').textContent='连接桌面';
+  $('err').textContent=reason;
+  if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+}
+async function measure(s){
+  const now=performance.now();
+  if(now-s.last>14000)return finish(s,'心跳超时，连接已关闭');
+  if(!painted&&now-s.opened>12000)return finish(s,'未收到图像，请检查 Ubuntu 的 Xorg 会话与编码器');
+  send(['ping',Math.round(now)]);
+  const stats=await s.pc.getStats();
+  if(s!==active)return;
+  for(const st of stats.values()){
+    if(st.type==='transport'&&st.selectedCandidatePairId){
+      const pair=stats.get(st.selectedCandidatePairId);
+      const a=stats.get(pair?.localCandidateId),b=stats.get(pair?.remoteCandidateId);
+      if([a,b].some(x=>x?.candidateType==='relay'))return finish(s,'拒绝中继');
+      const ip=b?.address||a?.address||'';
+      const ver=ip.includes(':')?'IPv6':/^[\d.]+$/.test(ip)?'IPv4':'';
+      $('route').textContent='直连 '+ver+' · '+(a?.candidateType||'?')+' ↔ '+(b?.candidateType||'?');
+    }
+    if(st.type==='inbound-rtp'&&st.kind==='video'){
+      const loss=Math.round(1000*st.packetsLost/Math.max(1,st.packetsReceived+st.packetsLost))/10;
+      $('stats').textContent=(s.rtt??'–')+' ms 往返 · '+(st.framesPerSecond??'–')+' fps · '+canvas.videoWidth+'×'+canvas.videoHeight+' · 丢包 '+loss+'% · 采集编码 '+(s.cost??'–')+' ms';
+    }
+  }
+}
+
+$('connect').onsubmit=async e=>{
+  e.preventDefault();if(active)return;
+  const s=active={cancel:new AbortController()};
+  $('go').disabled=true;$('go').textContent='正在连接…';$('err').textContent='收集可用的直连地址…';
+  s.deadline=setTimeout(()=>finish(s,'未收到主机响应。请核对连接码、主机在线状态、两端时间和 ntfy.sh 可达性。'),38000);
+  try{
+    if(!crypto.subtle||!window.RTCPeerConnection||!window.CompressionStream)throw Error('请用新版 Edge 或 Chrome 打开');
+    const id=await identity($('pin').value.trim());
+    $('pin').value='';
+    const pc=s.pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.cloudflare.com:3478'}],bundlePolicy:'max-bundle'});
+    const tr=pc.addTransceiver('video',{direction:'recvonly'});
+    const codecs=RTCRtpReceiver.getCapabilities('video').codecs.filter(c=>c.mimeType.toLowerCase()==='video/h264'&&/packetization-mode=1/.test(c.sdpFmtpLine));
+    if(!codecs.length)throw Error('当前浏览器不支持 H.264 WebRTC，请改用新版 Edge 或 Chrome');
+    tr.setCodecPreferences(codecs);
+    pc.ontrack=e=>{if(active===s)canvas.srcObject=new MediaStream([e.track])};
+    const ch=s.channel=pc.createDataChannel('controls');
+    ch.onopen=()=>{
+      if(active!==s)return;
+      clearTimeout(s.deadline);
+      s.opened=s.last=performance.now();
+      $('gate').hidden=true;$('room').hidden=false;$('name').textContent="Ubuntu";$('route').textContent='直连';$('stats').textContent='';
+      setControl(false);send(['mode',+$('mode').value]);fit();note('已直连 · 仅观看');
+      s.timer=setInterval(()=>measure(s),1000);measure(s);
+    };
+    ch.onmessage=e=>{
+      if(active!==s)return;
+      const [type,t,name,cost]=JSON.parse(e.data);
+      if(type==='pong'){s.last=performance.now();s.rtt=Math.max(0,Math.round(s.last-t));s.cost=cost;$('name').textContent=name}
+    };
+    ch.onclose=()=>finish(s,'连接已断开');
+    pc.onconnectionstatechange=()=>{if(pc.connectionState==='failed')finish(s,s.failure||'连接失败')};
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise(resolve=>{
+      const timer=setTimeout(resolve,7000);
+      const check=()=>{if(pc.iceGatheringState==='complete'){clearTimeout(timer);resolve()}};
+      pc.onicegatheringstatechange=check;check();
+    });
+    if(active!==s)return;
+    const offer=pc.localDescription.sdp;
+    $('err').textContent='连接加密配对服务…';
+    const reply=await exchange(s,id,await seal(id,offer));
+    if(active!==s)return;
+    const mapped=v=>v.includes(' typ srflx')?'有':'无';
+    const diag='公网映射候选 · 本机'+mapped(offer)+' / 对端'+mapped(reply);
+    s.failure='配对成功，但未建立直连，已停止。'+diag+'。请检查双方 UDP、IPv6 和公司网络策略。';
+    $('err').textContent='配对成功，正在尝试直连。'+diag;
+    clearTimeout(s.deadline);s.deadline=setTimeout(()=>finish(s,s.failure),23000);
+    await pc.setRemoteDescription({type:'answer',sdp:reply});
+  }catch(err){finish(s,err.message==='Failed to fetch'?'无法访问 ntfy.sh，请检查配对服务网络和代理。':err.message)}
+};
+$('bye').onclick=()=>finish(active,'已断开');
+
+$('toggle').onclick=()=>{setControl(!live);note(live?'可点击、拖动和输入':'已暂停控制')};
+$('mode').onchange=e=>{send(['mode',+e.target.value]);e.target.blur()};
+$('rc').onclick=()=>{if(permitted()){right=!right;$('rc').classList.toggle('on',right);note(right?'下次点击为右键':'已切回左键')}};
+$('full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await $('room').requestFullscreen()}catch(e){note('此浏览器不支持全屏')}};
+document.querySelectorAll('[data-key]').forEach(b=>b.onclick=()=>{if(permitted()){const k=b.dataset.key;send(['key',k,k,true]);send(['key',k,k,false])}});
+document.querySelectorAll('[data-dir]').forEach(b=>b.onclick=()=>{if(permitted())send(['scroll',+b.dataset.dir])});
+function point(e,action,button=0){
+  const b=canvas.getBoundingClientRect();
+  if(b.width&&b.height)send(['mouse',(e.clientX-b.left)/b.width,(e.clientY-b.top)/b.height,action,button]);
+}
+canvas.oncontextmenu=e=>e.preventDefault();
+canvas.onpointerdown=e=>{
+  if(!permitted()||!painted||finger||e.button>2)return;
+  e.preventDefault();document.activeElement?.blur();canvas.setPointerCapture(e.pointerId);
+  finger={id:e.pointerId,button:right?2:e.button};right=false;$('rc').classList.remove('on');point(e,'down',finger.button);
+};
+let moved=0;
+canvas.onpointermove=e=>{
+  if(!live||!painted||(finger&&finger.id!==e.pointerId)||(!finger&&e.pointerType!=='mouse'))return;
+  const now=performance.now();if(now-moved<12)return;moved=now;point(e,'move');
+};
+canvas.onpointerup=e=>{if(finger?.id===e.pointerId){point(e,'up',finger.button);finger=null}};
+canvas.onlostpointercapture=canvas.onpointercancel=e=>{if(finger?.id===e.pointerId)release()};
+canvas.onwheel=e=>{if(live){e.preventDefault();point(e,'move');send(['scroll',-Math.sign(e.deltaY)*2])}};
+function key(e){
+  if(!live||e.isComposing||['INPUT','SELECT'].includes(e.target.tagName))return;
+  if(e.key==='F11')return;
+  e.preventDefault();send(['key',e.code||e.key,e.key,e.type==='keydown']);
+}
+window.addEventListener('keydown',key);window.addEventListener('keyup',key);
+window.addEventListener('blur',release);
+document.addEventListener('visibilitychange',()=>{if(document.hidden){release();if(live)setControl(false)}});
+window.addEventListener('pagehide',()=>{release();finish(active,"已断开")});
+</script></body></html>
