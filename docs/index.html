@@ -17,10 +17,10 @@ footer{overflow-x:auto;white-space:nowrap}footer>*{flex-shrink:0}#composer{borde
 @media(max-width:650px),(max-height:510px){header,footer,#composer{gap:6px;padding:6px 8px}header{font-size:12px}button,select{font-size:13px;padding:5px 10px;min-height:38px}#stats{font-size:12px}.glyph{width:26px}}
 </style></head><body>
 <div id="gate"><form id="connect"><div class="logo"><svg class="glyph" viewBox="0 0 40 32" fill="none" stroke="currentColor" stroke-width="2.6"><rect x="2" y="2" width="31" height="23" rx="5"/><path d="M10 30h16m-8-5v5"/><path d="M20 13l17 6-7 3-3 7z" fill="#112328"/></svg>freedesktop</div>
-<h1>连接 Ubuntu 桌面</h1><p id="host">仅直连 &nbsp;·&nbsp; WebRTC &nbsp;·&nbsp; 0.1.0 预览版</p>
-<label for="pin">输入主机窗口中的连接码</label><input id="pin" type="password" placeholder="粘贴 43 位连接码" autocomplete="off" spellcheck="false" required maxlength="64">
+<h1>连接 Ubuntu 桌面</h1><p id="host">仅直连 &nbsp;·&nbsp; WebRTC &nbsp;·&nbsp; 0.1.1 预览版</p>
+<label for="pin">输入主机窗口中的连接码</label><input id="pin" type="password" placeholder="粘贴 FD1- 开头的连接码" autocomplete="off" spellcheck="false" required maxlength="64">
 <button id="go" class="primary">连接桌面</button><p id="err" role="alert"></p>
-<p style="font-size:13px;margin:20px 0 0">连接后先预览，点击「开始控制」才发送键鼠。<br>使用 ntfy.sh 交换加密的连接信息，使用 Cloudflare STUN 探测地址。两项服务可见网络地址及时间。请仅连接获准的设备。</p></form></div>
+<p style="font-size:13px;margin:20px 0 0">连接后先预览，点击「开始控制」才发送键鼠。<br>使用 ppng.io 交换加密的连接信息，使用 Cloudflare STUN 探测地址。两项服务可见网络地址及时间。请仅连接获准的设备。</p><p style="font-size:13px;margin-bottom:0"><a style="color:#86e5c6" href="https://github.com/Lawrenceywang/freedesktop/releases/tag/v0.1.1" target="_blank" rel="noopener noreferrer">下载或升级 Ubuntu 被控端</a> · 需要 v0.1.1</p></form></div>
 <div id="room" hidden><header><b id="name"></b><span id="route">检测中</span><span id="stats"></span><button id="bye">断开</button></header>
 <main id="stage"><video id="screen" autoplay muted playsinline disablepictureinpicture></video><div id="tip">等待画面</div></main>
 <footer><button id="toggle" class="primary">开始控制</button><button id="rc">右键</button><button data-key="Enter">回车</button><button data-key="Backspace">退格</button><button data-key="Escape">Esc</button><button data-dir="3">上滚</button><button data-dir="-3">下滚</button>
@@ -36,6 +36,9 @@ async function transform(data,method){
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 async function identity(pin){
+  if(/^[a-zA-Z0-9_-]{43}$/.test(pin))throw Error('这是旧版连接码。请先更新 Ubuntu 被控端，再使用 FD1- 开头的新码。');
+  if(!pin.startsWith('FD1-'))throw Error('请粘贴 FD1- 开头的完整连接码');
+  pin=pin.slice(4);
   if(!/^[a-zA-Z0-9_-]{43}$/.test(pin))throw Error('请粘贴 Ubuntu 端显示的完整连接码');
   const bytes=bin(pin.replace(/-/g,'+').replace(/_/g,'/')+'=');
   const topic='freedesktop010'+hex(await crypto.subtle.digest("SHA-256",bytes)).slice(0,40);
@@ -63,42 +66,33 @@ async function unseal(id,data){
   if(obj.sid===id.sid && Math.abs(Date.now()/1000-obj.t)<90)return obj.sdp;
 }
 
-async function request(url,options){
-  try{return await fetch(url,options)}
-  catch(err){
-    if(options.signal.aborted)throw err;
-    await new Promise(resolve=>setTimeout(resolve,900));
-    return fetch(url,options);
-  }
-}
 async function exchange(s,id,text){
-  const url='https://ntfy.sh/'+id.topic;
-  const signal=s.cancel.signal;
-  const res=await request(url+'c/json',{signal,cache:'no-store',credentials:'omit'});
-  if(!res.ok)throw Error('配对服务订阅失败 HTTP '+res.status);
-  let buffer='',posted=false;
-  const reader=res.body.pipeThrough(new TextDecoderStream()).getReader();
-  while(true){
-    const {value,done}=await reader.read();
-    if(done)throw Error('配对服务连接已断开');
-    buffer+=value;
-    if(buffer.length>64000)throw Error('配对服务返回异常');
-    const lines=buffer.split('\n');buffer=lines.pop();
-    for(const line of lines){
-      if(!line.trim())continue;
-      const event=JSON.parse(line);
-      if(event.event==='open'&&!posted){
-        posted=true;
-        const sent=await request(url+'h?cache=no&firebase=no',{method:'POST',signal,body:text,credentials:'omit'});
-        if(!sent.ok)throw Error('配对请求发送失败 HTTP '+sent.status);
-        $('err').textContent='正在等待 Ubuntu 响应…';
-      }else if(event.event==='message'){
-        let sdp;
-        try{sdp=await unseal(id,event.message)}catch{continue}
-        if(sdp){validate(sdp);s.cancel.abort();return sdp}
-      }
+  const base='https://ppng.io/',signal=s.cancel.signal;
+  const opts={signal,credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error'};
+  async function request(path,stage,extra={}){
+    let res;
+    try{res=await fetch(base+path,{...opts,...extra})}
+    catch(err){throw Error(stage+'失败。请检查浏览器能否访问 ppng.io。')}
+    if(!res.ok)throw Error(stage+'失败，HTTP '+res.status+'。请稍后重试。');
+    const reader=res.body.getReader(),decoder=new TextDecoder();
+    let result='';
+    for(;;){
+      const {value,done}=await reader.read();
+      if(done)return result+decoder.decode();
+      if(result.length+value.byteLength>8192){await reader.cancel();throw Error('配对服务响应过长')}
+      result+=decoder.decode(value,{stream:true});
     }
   }
+  $('err').textContent='正在等待 Ubuntu 接收配对请求…';
+  const receipt=await request(id.topic+'h','发送配对请求',{method:'POST',body:text});
+  if(!receipt.includes('Sent successfully'))throw Error('Ubuntu 未接收请求，请确认主机正在运行并核对新码。');
+  if(active!==s)throw Error('已取消');
+  $('err').textContent='Ubuntu 已接收请求，正在验证回复…';
+  const wire=await request('fd-reply-'+id.sid,'接收配对回复');
+  let sdp;
+  try{sdp=await unseal(id,wire)}catch{}
+  if(!sdp)throw Error('回复验证未通过，请重新连接并检查双方系统时间。');
+  validate(sdp);return sdp;
 }
 
 const $=id=>document.getElementById(id), canvas=$('screen');
@@ -156,11 +150,11 @@ $('connect').onsubmit=async e=>{
   e.preventDefault();if(active)return;
   const s=active={cancel:new AbortController()};
   $('go').disabled=true;$('go').textContent='正在连接…';$('err').textContent='收集可用的直连地址…';
-  s.deadline=setTimeout(()=>finish(s,'未收到主机响应。请核对连接码、主机在线状态、两端时间和 ntfy.sh 可达性。'),38000);
+  s.deadline=setTimeout(()=>finish(s,'未收到主机响应。请核对连接码、主机在线状态、两端时间和 ppng.io 可达性。'),38000);
   try{
     if(!crypto.subtle||!window.RTCPeerConnection||!window.CompressionStream)throw Error('请用新版 Edge 或 Chrome 打开');
-    const id=await identity($('pin').value.trim());
-    $('pin').value='';
+    const value=$('pin').value.trim();$('pin').value='';
+    const id=await identity(value);
     const pc=s.pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.cloudflare.com:3478'}],bundlePolicy:'max-bundle'});
     const tr=pc.addTransceiver('video',{direction:'recvonly'});
     const codecs=RTCRtpReceiver.getCapabilities('video').codecs.filter(c=>c.mimeType.toLowerCase()==='video/h264'&&/packetization-mode=1/.test(c.sdpFmtpLine));
@@ -200,7 +194,7 @@ $('connect').onsubmit=async e=>{
     $('err').textContent='配对成功，正在尝试直连。'+diag;
     clearTimeout(s.deadline);s.deadline=setTimeout(()=>finish(s,s.failure),23000);
     await pc.setRemoteDescription({type:'answer',sdp:reply});
-  }catch(err){finish(s,err.message==='Failed to fetch'?'无法访问 ntfy.sh，请检查配对服务网络和代理。':err.message)}
+  }catch(err){finish(s,err.message==='Failed to fetch'?'配对连接已中断，请检查 ppng.io 可达性。':err.message)}
 };
 $('bye').onclick=()=>finish(active,'已断开');
 
