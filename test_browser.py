@@ -25,14 +25,15 @@ async def main():
 
     import host
     force_relay = os.getenv("FD_RELAY_TEST") == "1"
+    retry_direct = os.getenv("FD_RETRY_TEST") == "1"
     runner = None
-    if force_relay:
+    if force_relay or retry_direct:
         if os.getenv("FD_PIPE_TEST") != "1":
             raise RuntimeError("Relay smoke test requires FD_PIPE_TEST=1")
         # Synthetic source and input only. Hold back the direct answer at the
         # browser so the real auto-fallback timer runs.
         host.Screen = lambda: Screen(lambda:Image.new("RGB",(640,360),"teal"),software=True)
-        runner=asyncio.create_task(host.serve(device,key,allow_relay=True))
+        runner=asyncio.create_task(host.serve(device,key,allow_relay=force_relay))
     try:
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(channel=os.getenv("TEST_CHANNEL","chrome"),
@@ -47,7 +48,7 @@ async def main():
                 body = await respond(topic(key)+"h",msg)
                 sid, _ = unseal(key,"offer",msg)
                 await asyncio.to_thread(post,"fd-reply-"+sid,body)
-            task = asyncio.create_task(real_reply()) if use_pipe and not force_relay else None
+            task = asyncio.create_task(real_reply()) if use_pipe and not runner else None
             await page.add_init_script("""
               const Peer=window.RTCPeerConnection;
               window.RTCPeerConnection=class extends Peer {
@@ -57,6 +58,15 @@ async def main():
             if force_relay:
                 await page.add_init_script("""
                   RTCPeerConnection.prototype.setRemoteDescription=async()=>{};
+                """)
+            elif retry_direct:
+                await page.add_init_script("""
+                  const original=RTCPeerConnection.prototype.setRemoteDescription;
+                  let calls=0;
+                  RTCPeerConnection.prototype.setRemoteDescription=async function(d){
+                    if(++calls===1)return;
+                    return original.call(this,d);
+                  };
                 """)
             if not use_pipe:
                 await page.add_init_script("""
@@ -90,7 +100,7 @@ async def main():
                 if force_relay:
                     assert "加密中继" in await page.inner_text("#route")
                 else:
-                    assert session.enabled
+                    assert retry_direct or session.enabled
                     assert "直连" in await page.inner_text("#route")
                 assert any(call.args[0][0]=="mouse" for call in device.apply.call_args_list)
                 assert any(call.args[0][0]=="key" for call in device.apply.call_args_list)

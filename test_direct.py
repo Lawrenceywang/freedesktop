@@ -9,6 +9,33 @@ from pairing import seal, unseal, validate
 from cryptography.exceptions import InvalidTag
 
 class TestDirect(unittest.IsolatedAsyncioTestCase):
+    def test_packed_bgra(self):
+        import av
+        from types import SimpleNamespace
+        for width in (640, 642):
+            video = Screen(software=True)
+            raw = bytearray([15, 20, 230, 255]) * (width * 360)
+            video.grabber = Mock(monitors=[0])
+            video.grabber.grab.return_value = SimpleNamespace(
+                raw=raw, size=(width, 360), width=width, height=360)
+            try:
+                decoder = av.CodecContext.create('h264', 'r')
+                img = decoder.decode(video.produce())[0].to_image()
+                self.assertEqual(img.size, (width, 360))
+                self.assertGreater(img.getpixel((width - 3, 357))[0], 200)
+                video.force_key = True
+                self.assertTrue(video.produce().is_keyframe)
+            finally:
+                video.stop()
+
+    def test_turn_requires_consent(self):
+        key = os.urandom(32)
+        sdp = "a=candidate:test typ relay\r\na=fingerprint:test"
+        msg = seal(key, "offer", "3"*32, sdp, allow_turn=True)
+        with self.assertRaises(ValueError):
+            unseal(key, "offer", msg)
+        self.assertEqual(unseal(key, "offer", msg, allow_turn=True)[1], sdp)
+
     def test_stream_integrity(self):
         from io import BytesIO
         from host import frame, read_frame, AESGCM

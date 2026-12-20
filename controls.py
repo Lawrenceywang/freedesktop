@@ -27,6 +27,7 @@ class XInput:
         self.fake = xtest.fake_input
         self.root = self.d.screen().root
         self.held = set()
+        self.size_until = 0
 
     def press(self, kind, code, down):
         pair = (kind, code)
@@ -47,7 +48,11 @@ class XInput:
         from Xlib import X
         if a[0] == "mouse":
             _, x, y, act, button = a
-            size = self.root.get_geometry()
+            now = time.monotonic()
+            if act != "move" or now >= self.size_until:
+                self.size = self.root.get_geometry()
+                self.size_until = now + .5
+            size = self.size
             self.fake(self.d, X.MotionNotify, root=self.root.id,
                       x=int(max(0, min(1, x))*(size.width-1)),
                       y=int(max(0, min(1, y))*(size.height-1)))
@@ -68,6 +73,7 @@ class Session:
         self.device, self.screen = device, screen
         self.enabled = False
         self.last = time.monotonic()
+        self.last_keyframe = 0
 
     def stop(self):
         self.enabled = False
@@ -89,6 +95,10 @@ class Session:
                 print("键鼠已启用" if self.enabled else "仅观看", flush=True)
             elif a[0] == "release":
                 self.device.release()
+            elif a[0] == "keyframe":
+                if self.last - self.last_keyframe > .5:
+                    self.screen.force_key = True
+                    self.last_keyframe = self.last
             elif a[0] == "mode" and type(a[1]) is int and a[1] in range(3):
                 self.screen.mode = a[1]
             elif self.enabled:

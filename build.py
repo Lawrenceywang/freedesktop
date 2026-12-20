@@ -38,6 +38,12 @@ with tarfile.open(out/name) as arc:
     assert not any(".data/purelib" in n or ".data/platlib" in n for n in arc.getnames())
     assert any("libavcodec" in n for n in arc.getnames())
 print("Ubuntu archive verified", len(files), "files")
+with zipfile.ZipFile(out/"freedesktop-update.pyz", "w", zipfile.ZIP_DEFLATED) as patch:
+    # Isolated Python keeps the zipapp ahead of the old installation.
+    # Reuse only its existing binary dependencies.
+    patch.write(src/"host.py", "__main__.py")
+    for file in ("screen.py", "controls.py", "pairing.py"):
+        patch.write(src/file, file)
 with zipfile.ZipFile(out/"freedesktop-0.1.2-source.zip","w",zipfile.ZIP_DEFLATED) as bundle:
     for file in src.iterdir():
         if file.is_file():

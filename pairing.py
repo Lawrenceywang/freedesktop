@@ -9,23 +9,24 @@ import zlib
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 STUN = "stun:stun.cloudflare.com:3478"
+RETRY_STUN = "stun:stun.l.google.com:19302"
 
 
 def topic(key):
     return "freedesktop010" + hashlib.sha256(key).hexdigest()[:40]
 
 
-def validate(sdp):
+def validate(sdp, *, allow_turn=False):
     if not isinstance(sdp, str) or len(sdp) > 30000:
         raise ValueError("bad SDP")
-    if re.search(r"\btyp\s+relay\b", sdp, re.I):
+    if not allow_turn and re.search(r"\btyp\s+relay\b", sdp, re.I):
         raise ValueError("relay refused")
     if "a=candidate:" not in sdp or "a=fingerprint:" not in sdp:
         raise ValueError("no candidates or DTLS fingerprint")
 
 
-def seal(key, direction, sid, sdp):
-    validate(sdp)
+def seal(key, direction, sid, sdp, *, allow_turn=False):
+    validate(sdp, allow_turn=allow_turn)
     data = json.dumps(dict(sid=sid, t=int(time.time()), sdp=sdp)).encode()
     nonce = os.urandom(12)
     payload = AESGCM(key).encrypt(nonce, zlib.compress(data), direction.encode())
@@ -35,7 +36,7 @@ def seal(key, direction, sid, sdp):
     return wire
 
 
-def unseal(key, direction, wire):
+def unseal(key, direction, wire, *, allow_turn=False):
     if not isinstance(wire, str) or len(wire) > 4000:
         raise ValueError("size")
     payload = base64.b64decode(wire, validate=True)
@@ -46,5 +47,5 @@ def unseal(key, direction, wire):
         raise ValueError("invalid envelope")
     if type(obj["t"]) != int or abs(time.time() - obj["t"]) > 90:
         raise ValueError("expired")
-    validate(obj["sdp"])
+    validate(obj["sdp"], allow_turn=allow_turn)
     return obj["sid"], obj["sdp"]

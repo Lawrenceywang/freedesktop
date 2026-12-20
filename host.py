@@ -2,10 +2,15 @@
 import sys
 from pathlib import Path
 BASE = Path(__file__).resolve().parent
-sys.path[:0] = [str(BASE), str(BASE/"lib")]
+if BASE.suffix == ".pyz":
+    BASE = BASE.parent
+    sys.path.insert(0, str(BASE/"lib"))
+else:
+    sys.path[:0] = [str(BASE), str(BASE/"lib")]
 
 import asyncio
 import json
+import re
 import hashlib
 import queue
 import struct
@@ -19,18 +24,24 @@ import socket
 from aiortc import (RTCPeerConnection, RTCConfiguration, RTCBundlePolicy,
                     RTCIceServer, RTCSessionDescription, RTCRtpSender)
 from controls import XInput, Session
-from pairing import STUN, seal, unseal, topic, validate
+from pairing import STUN, RETRY_STUN, seal, unseal, topic, validate
 from screen import Screen
 
 
-def new_peer(online=True):
-    servers = [RTCIceServer(urls=STUN)] if online else []
+def new_peer(online=True, *, stun=STUN):
+    servers = [RTCIceServer(urls=stun)] if online else []
     return RTCPeerConnection(RTCConfiguration(iceServers=servers,
                              bundlePolicy=RTCBundlePolicy.MAX_BUNDLE))
 
 
-async def answer(pc, sdp, screen, session, ended):
-    validate(sdp)
+async def answer(pc, sdp, screen, session, ended, *, allow_turn=False):
+    validate(sdp, allow_turn=allow_turn)
+    # An mDNS-only offer often cannot resolve across routed networks. Let
+    # ICE learn the authenticated browser endpoint via inbound checks.
+    lines = [line for line in sdp.splitlines() if line.startswith("a=candidate:")]
+    if lines and all(".local " in line for line in lines):
+        sdp = sdp.replace("a=end-of-candidates\r\n", "")
+    via_turn = bool(re.search(r"\btyp\s+relay\b", sdp, re.I))
     @pc.on("connectionstatechange")
     def state():
         if pc.connectionState in ("failed", "closed", "disconnected"):
@@ -38,11 +49,11 @@ async def answer(pc, sdp, screen, session, ended):
 
     @pc.on("datachannel")
     def on_channel(channel):
-        if channel.label != "controls":
+        if ended.is_set() or channel.label != "controls":
             channel.close()
             return
         session.connected = True
-        print("已直连 · 桌面共享中 · Ctrl+C 停止", flush=True)
+        print("WebRTC（可用 TURN）" if via_turn else "已直连", "· 桌面共享中 · Ctrl+C 停止", flush=True)
         session.last = time.monotonic()
         @channel.on("close")
         def closed():
@@ -126,6 +137,8 @@ async def run_relay(device, keys, source=None):
     stop = threading.Event()
     outgoing = queue.Queue(maxsize=2)
     incoming = asyncio.Queue(maxsize=256)
+    wake = asyncio.Event()
+    capture = wake_task = None
     screen = source or Screen()
     screen.mode = 0
     session = Session(device, screen)
@@ -138,6 +151,7 @@ async def run_relay(device, keys, source=None):
                 stop.set()
             else:
                 incoming.put_nowait(msg)
+                wake.set()
 
     def read_controls():
         cipher = AESGCM(ck)
@@ -224,7 +238,19 @@ async def run_relay(device, keys, source=None):
             if outgoing.full() or seq-ack > limit or sum(n for _,n in outstanding.values())>240000:
                 await asyncio.sleep(.012)
                 continue
-            packet = await screen.recv()
+            # Handle controls as soon as they arrive while the next
+            # screenshot is being captured. Never queue a second capture.
+            if capture is None:
+                capture = asyncio.create_task(screen.recv())
+            if not capture.done():
+                wake.clear()
+                wake_task = asyncio.create_task(wake.wait())
+                await asyncio.wait({capture, wake_task}, timeout=.2,
+                                   return_when=asyncio.FIRST_COMPLETED)
+                wake_task.cancel()
+                continue
+            packet = capture.result()
+            capture = None
             if stop.is_set():
                 break
             meta = json.dumps([ping,screen.name,screen.cost,packet.is_keyframe]).encode()
@@ -235,69 +261,118 @@ async def run_relay(device, keys, source=None):
             ping = 0
     finally:
         stop.set()
+        for task in (capture, wake_task):
+            if task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         session.stop()
         screen.stop()
+
+
+# Only a fresh, authenticated follow-up for the outstanding session may
+# introduce a configured browser TURN candidate. No TURN password is sent.
+RETRY = "a=x-fd-retry:1\r\n"
+FALLBACK = "a=x-fd-fallback:2\r\n"
+
+
 async def serve(device, key, allow_relay=False):
     seen = {}
     inbox = asyncio.Queue(maxsize=1)
+    followup = asyncio.Queue(maxsize=1)
     busy = False
+    expected = None
+
     def receive(msg):
-        if busy or inbox.full():
-            return
         try:
-            sid, sdp = unseal(key, "offer", msg)
+            sid, sdp = unseal(key, "offer", msg, allow_turn=bool(expected and allow_relay))
+            target = inbox
+            if busy:
+                if not expected or not sdp.endswith(expected):
+                    return
+                sdp = sdp.removesuffix(expected)
+                target = followup
+            elif "a=x-fd-repeat:" in sdp:
+                return
         except Exception:
             return
         now = time.monotonic()
         for old in list(seen):
             if now - seen[old] > 200:
                 del seen[old]
-        if sid not in seen:
+        if sid not in seen and not target.full():
             seen[sid] = now
-            inbox.put_nowait((sid, sdp))
+            target.put_nowait((sid, sdp))
 
     threading.Thread(target=subscribe, daemon=True,
                      args=(topic(key)+"h", asyncio.get_running_loop(), receive)).start()
     while True:
         sid, sdp = await inbox.get()
         busy = True
-        pc, screen, ended = new_peer(), Screen(), asyncio.Event()
-        session = Session(device, screen)
-        session.connected = False
-        requested = sdp.endswith("a=x-fd-fallback:2\r\n")
-        sdp = sdp.removesuffix("a=x-fd-fallback:2\r\n")
+        requested = sdp.endswith(FALLBACK)
+        sdp = sdp.removesuffix(FALLBACK)
+        retry = sdp.endswith(RETRY)
+        sdp = sdp.removesuffix(RETRY)
         keys = os.urandom(64) if requested and allow_relay else None
         try:
-            print("收到已验证的请求，尝试直连…", flush=True)
-            reply = await asyncio.wait_for(answer(pc, sdp, screen, session, ended), 18)
-            print("本机 ICE 候选 · 公网映射", reply.count(" typ srflx"),
-                  "· 本地", reply.count(" typ host"), flush=True)
-            if keys:
-                reply += "a=x-fd-session:"+base64.b64encode(keys).decode()+"\r\n"
-            await asyncio.to_thread(post, "fd-reply-"+sid, seal(key, "answer", sid, reply))
-            session.last = time.monotonic()
-            while not ended.is_set():
-                if keys and not session.connected and time.monotonic()-session.last > 9:
+            for n in range(2 if retry else 1):
+                if retry and n == 0:
+                    expected = "a=x-fd-repeat:" + sid + "\r\n"
+                else:
+                    expected = None
+                can_turn = n == 1 and keys is not None
+                pc = new_peer(stun=RETRY_STUN if n else STUN)
+                screen, ended = Screen(), asyncio.Event()
+                session = Session(device, screen)
+                session.connected = False
+                try:
+                    print("换用新端口重试…" if n else "收到已验证的请求，尝试直连…", flush=True)
+                    reply = await asyncio.wait_for(
+                        answer(pc, sdp, screen, session, ended, allow_turn=can_turn), 18)
+                    print("本机 ICE 候选 · 公网映射", reply.count(" typ srflx"),
+                          "· 本地", reply.count(" typ host"), flush=True)
+                    if expected:
+                        reply += RETRY
+                    if keys:
+                        reply += "a=x-fd-session:"+base64.b64encode(keys).decode()+"\r\n"
+                    await asyncio.to_thread(post, "fd-reply-"+sid, seal(key, "answer", sid, reply))
+                    start = session.last = time.monotonic()
+                    while True:
+                        if session.connected:
+                            expected = None
+                            if ended.is_set() or screen.readyState == "ended":
+                                break
+                            if time.monotonic() - session.last > 14:
+                                print("心跳超时，已停止共享", flush=True)
+                                break
+                        elif expected:
+                            # Wait even if this ICE agent failed early. The viewer
+                            # must explicitly request the second pair of sockets.
+                            if not followup.empty() or time.monotonic() - start > 23:
+                                break
+                        elif ended.is_set() or time.monotonic() - start > (7 if keys else 21):
+                            break
+                        await asyncio.sleep(.1)
+                finally:
+                    ended.set()
+                    session.stop()
+                    await pc.close()
+                    screen.stop()
+                if session.connected:
                     break
-                if time.monotonic()-session.last > 25 or screen.readyState == "ended":
-                    print("直连或心跳超时，已停止共享", flush=True)
-                    break
-                await asyncio.sleep(0.25)
-            if keys and not session.connected:
-                print("直连未建立 · 等待加密中继",flush=True)
-                ended.set()
-                session.stop()
-                await pc.close()
-                screen.stop()
-                if not session.connected:
-                    await run_relay(device,keys)
+                if expected and not followup.empty():
+                    sid, sdp = followup.get_nowait()
+                    continue
+                expected = None
+                if keys:
+                    print("WebRTC 未建立 · 等待应急中继", flush=True)
+                    await run_relay(device, keys)
+                break
         except Exception as err:
             print("会话未建立或通道已关闭", type(err).__name__, flush=True)
         finally:
-            ended.set()
-            session.stop()
-            await pc.close()
-            screen.stop()
+            expected = None
+            if not followup.empty():
+                followup.get_nowait()
             busy = False
             print("会话已结束 · 等待重新连接", flush=True)
 
@@ -307,9 +382,9 @@ if __name__ == "__main__":
         sys.exit("请登录 Ubuntu on Xorg 后在桌面终端启动。此版不支持 Wayland。")
     print("freedesktop 0.1.2 预览版  |  Ubuntu → Windows  |  优先直连")
     print("共享整个已登录的桌面。持连接码者可观看并操作，直至本程序退出。")
-    print("使用 ppng.io 传送加密的配对信息，使用 Cloudflare STUN 探测地址。")
+    print("使用 ppng.io 传送加密的配对信息，使用 Cloudflare 和 Google STUN 探测地址。")
     print("第三方可见网络地址和时间。请确认你有权共享此电脑并使用这些服务。")
-    print("选择 YES 后，若直连失败且网页允许中继，ppng.io 将转发端到端加密的画面和键鼠。")
+    print("选择 YES 后，若直连失败且网页允许中继，可经控制端指定的 TURN 或 ppng.io 转发加密画面和键鼠。")
     print("服务商可见 IP、时间和流量，可能产生网络流量费用。请确认公司允许使用该服务。")
     choice = input("YES 允许备用中继，DIRECT 仅直连，其他输入退出 > ").strip().upper()
     if choice not in ("YES","DIRECT"):

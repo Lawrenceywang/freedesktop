@@ -8,7 +8,7 @@ button,input,select{font:inherit;color:inherit;border:1px solid #365156;backgrou
 input:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid #86ebd9;outline-offset:2px}
 [hidden]{display:none!important}.logo{display:flex;align-items:center;gap:12px;font-size:20px;font-weight:700;letter-spacing:2px}.glyph{height:29px;width:35px;color:#71deb8;display:inline-block}
 #gate{min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:radial-gradient(ellipse at 35% 0,#133c3d,transparent 64%);padding:18px}
-form{width:min(420px,100%);padding:30px;border-radius:22px;background:#112328;border:1px solid #30484a;box-shadow:0 20px 75px #0003}h1{font-size:26px;margin:30px 0 4px}p{color:#a6c1c0;overflow-wrap:anywhere}#host{font-size:13px;margin:0 0 26px}label{display:block;color:#c4d9db;font-size:14px}#pin{width:100%;margin:8px 0 14px;letter-spacing:1.5px;padding:13px;font-size:17px;background:#07181b}#go{width:100%;min-height:48px}#err{margin:8px 0 0;color:#ffbd9d;font-size:14px}#room{height:100vh;height:100dvh;display:flex;flex-direction:column}
+form{width:min(452px,100%);padding:30px;border-radius:22px;background:#112328;border:1px solid #30484a;box-shadow:0 20px 75px #0003}h1{font-size:26px;margin:30px 0 4px}p{color:#a6c1c0;overflow-wrap:anywhere}#host{font-size:13px;margin:0 0 26px}label{display:block;color:#c4d9db;font-size:14px}#pin{width:100%;margin:8px 0 14px;letter-spacing:1.5px;padding:13px;font-size:17px;background:#07181b}#go{width:100%;min-height:48px}#err{margin:8px 0 0;color:#ffbd9d;font-size:14px}#room{height:100vh;height:100dvh;display:flex;flex-direction:column}
 header,footer,#composer{display:flex;align-items:center;gap:9px;background:#122529;padding:10px 14px;flex-shrink:0}header{font-size:14px;flex-wrap:wrap}header b{max-width:24vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#route{color:#86e5c6}#stats{color:#bdd3d4;font:13px ui-monospace,monospace}#bye{margin-left:auto;color:#ffb09b;background:#35262a;border-color:#5e3c40}
 #stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#030a0c;overflow:hidden;position:relative}
 video{display:block;max-width:100%;max-height:100%;width:auto;height:auto;aspect-ratio:var(--ratio);touch-action:none;user-select:none;cursor:default}
@@ -17,12 +17,19 @@ footer{overflow-x:auto;white-space:nowrap}footer>*{flex-shrink:0}#composer{borde
 @media(max-width:650px),(max-height:510px){header,footer,#composer{gap:6px;padding:6px 8px}header{font-size:12px}button,select{font-size:13px;padding:5px 10px;min-height:38px}#stats{font-size:12px}.glyph{width:26px}}
 </style></head><body>
 <div id="gate"><form id="connect"><div class="logo"><svg class="glyph" viewBox="0 0 40 32" fill="none" stroke="currentColor" stroke-width="2.6"><rect x="2" y="2" width="31" height="23" rx="5"/><path d="M10 30h16m-8-5v5"/><path d="M20 13l17 6-7 3-3 7z" fill="#112328"/></svg>freedesktop</div>
-<h1>连接 Ubuntu 桌面</h1><p id="host">优先直连 &nbsp;·&nbsp; WebRTC &nbsp;·&nbsp; 0.1.2 预览版</p>
+<h1>连接 Ubuntu 桌面</h1><p id="host">优先直连 &nbsp;·&nbsp; WebRTC &nbsp;·&nbsp; 0.1.2 预览版 · 支持直连重试</p>
 <label for="pin">输入主机窗口中的连接码</label><input id="pin" type="password" placeholder="粘贴 FD1- 开头的连接码" autocomplete="off" spellcheck="false" required maxlength="64">
 <label for="policy">连接方式</label>
-<select id="policy" style="width:100%;margin:6px 0 14px"><option value="auto">先直连，失败后使用加密中继</option><option value="direct">仅直连</option></select>
+<select id="policy" style="width:100%;margin:6px 0 14px"><option value="auto">优先直连，失败后使用应急中继</option><option value="direct">仅直连</option></select>
+<details id="advanced" style="font-size:13px;color:#a6c1c0;margin-bottom:16px">
+<summary style="cursor:pointer">可选 · 就近 TURN 中继</summary>
+<p>有单位批准的节点时再填。首次直连失败且双方允许中继时才尝试，仍失败会使用 ppng.io 应急，延迟可能较高。请只填短期凭据，切勿填 API 密钥。</p>
+<label>TURN 地址<input style="width:100%" id="turnURL" autocomplete="off" placeholder="turn:relay.example.org:3478"></label>
+<label>用户名<input style="width:100%" id="turnUser" autocomplete="off"></label>
+<label>临时密码<input style="width:100%" id="turnPass" type="password" autocomplete="off"></label>
+</details>
 <button id="go" class="primary">连接桌面</button><p id="err" role="alert"></p>
-<p style="font-size:13px;margin:20px 0 0">连接后先预览，点击「开始控制」才发送键鼠。<br>使用 Cloudflare STUN 探测地址，ppng.io 交换加密配对信息。若两端都允许中继，直连失败后 ppng.io 也会转发端到端加密的画面和键鼠。服务商可见地址、时间和流量。仅在获准的设备和网络上使用。</p><p style="font-size:13px;margin-bottom:0"><a style="color:#86e5c6" href="https://github.com/Lawrenceywang/freedesktop/releases/tag/v0.1.2" target="_blank" rel="noopener noreferrer">下载或升级 Ubuntu 被控端</a> · 中继需 v0.1.2</p></form></div>
+<p style="font-size:13px;margin:20px 0 0">连接后先预览，点击「开始控制」才发送键鼠。<br>使用 Cloudflare 和 Google STUN 探测地址，ppng.io 交换加密配对信息。若两端都允许中继，直连失败后可经指定 TURN 或 ppng.io 转发加密画面和键鼠。服务商可见地址、时间和流量。仅在获准的设备和网络上使用。</p><p style="font-size:13px;margin-bottom:0"><a style="color:#86e5c6" href="https://github.com/Lawrenceywang/freedesktop/releases/tag/v0.1.2" target="_blank" rel="noopener noreferrer">下载或升级 Ubuntu 被控端</a> · 重试及中继需 v0.1.2</p></form></div>
 <div id="room" hidden><header><b id="name"></b><span id="route">检测中</span><span id="stats"></span><button id="bye">断开</button></header>
 <main id="stage"><video id="screen" autoplay muted playsinline disablepictureinpicture></video><div id="tip">等待画面</div></main>
 <footer><button id="toggle" class="primary">开始控制</button><button id="rc">右键</button><button data-key="Enter">回车</button><button data-key="Backspace">退格</button><button data-key="Escape">Esc</button><button data-dir="3">上滚</button><button data-dir="-3">下滚</button>
@@ -47,12 +54,12 @@ async function identity(pin){
   const key=await crypto.subtle.importKey('raw',bytes,'AES-GCM',false,['encrypt','decrypt']);
   return {key,topic,sid:hex(crypto.getRandomValues(new Uint8Array(16)))};
 }
-function validate(sdp){
-  if(/\btyp\s+relay\b/i.test(sdp))throw Error("检测到中继候选，已拒绝");
+function validate(sdp,turn=false){
+  if(!turn&&/\btyp\s+relay\b/i.test(sdp))throw Error("检测到中继候选，已拒绝");
   if(!sdp.includes('a=candidate:')||!sdp.includes('a=fingerprint:'))throw Error('缺少直连地址或证书指纹，请检查 WebRTC 权限和网络');
 }
-async function seal(id,sdp){
-  validate(sdp);
+async function seal(id,sdp,turn=false){
+  validate(sdp,turn);
   const iv=crypto.getRandomValues(new Uint8Array(12));
   const body=JSON.stringify({t:Math.floor(Date.now()/1000),sid:id.sid,sdp});
   const buf=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:utf.encode('offer')},id.key,await transform(utf.encode(body),CompressionStream));
@@ -136,14 +143,25 @@ async function measure(s){
     if(st.type==='transport'&&st.selectedCandidatePairId){
       const pair=stats.get(st.selectedCandidatePairId);
       const a=stats.get(pair?.localCandidateId),b=stats.get(pair?.remoteCandidateId);
-      if([a,b].some(x=>x?.candidateType==='relay'))return finish(s,'拒绝中继');
+      const relay=[a,b].some(x=>x?.candidateType==='relay');
+      if(relay&&!s.usedTurnServer)return finish(s,'拒绝未经允许的中继');
+      if(Number.isFinite(pair?.currentRoundTripTime))s.network=Math.round(pair.currentRoundTripTime*1000);
       const ip=b?.address||a?.address||'';
       const ver=ip.includes(':')?'IPv6':/^[\d.]+$/.test(ip)?'IPv4':'';
-      $('route').textContent='直连 '+ver+' · '+(a?.candidateType||'?')+' ↔ '+(b?.candidateType||'?');
+      $('route').textContent=(relay?'TURN 中继 ':'直连 ')+ver+' · '+(a?.candidateType||'?')+' ↔ '+(b?.candidateType||'?');
     }
     if(st.type==='inbound-rtp'&&st.kind==='video'){
       const loss=Math.round(1000*st.packetsLost/Math.max(1,st.packetsReceived+st.packetsLost))/10;
-      $('stats').textContent=(s.rtt??'–')+' ms 往返 · '+(st.framesPerSecond??'–')+' fps · '+canvas.videoWidth+'×'+canvas.videoHeight+' · 丢包 '+loss+'% · 采集编码 '+(s.cost??'–')+' ms';
+      const prev=s.previous;
+      function interval(total,count){
+        if(!prev||st[count]<=prev[count]||!Number.isFinite(st[total]-prev[total]))return '–';
+        return Math.round(1000*(st[total]-prev[total])/(st[count]-prev[count]));
+      }
+      const jitter=interval('jitterBufferDelay','jitterBufferEmittedCount');
+      const decode=interval('totalDecodeTime','framesDecoded');
+      if(prev&&st.framesDecoded===prev.framesDecoded&&st.packetsReceived>prev.packetsReceived)send(['keyframe']);
+      s.previous=st;
+      $('stats').textContent='网络 '+(s.network??'–')+' ms · 键鼠往返 '+(s.rtt??'–')+' ms · '+(st.framesPerSecond??'–')+' fps · '+canvas.videoWidth+'×'+canvas.videoHeight+' · 丢包 '+loss+'% · 采集编码 '+(s.cost??'–')+' ms · 缓冲 '+jitter+' ms · 解码 '+decode+' ms';
     }
   }
 }
@@ -192,13 +210,13 @@ async function relayStream(s){
         }
         ctx.drawImage(frame,0,0);
         frames++;s.last=performance.now();
-        send(['ack',Math.round(frame.timestamp/50000)]);
+        send(['ack',Math.round(frame.timestamp/33333)]);
         if(!s.opened){
           clearTimeout(s.deadline);
           s.opened=s.last;
           s.stream=surface.captureStream(30);canvas.srcObject=s.stream;
           $('gate').hidden=true;$('room').hidden=false;$('mode').value='0';
-          $('name').textContent=s.name;$('route').textContent='加密中继 · ppng.io';$('stats').textContent='';
+          $('name').textContent=s.name;$('route').textContent='应急加密中继 · ppng.io';$('stats').textContent='';
           setControl(false);fit();note('直连未建立，已切换到中继 · 仅观看');
         }
       }finally{frame.close()}
@@ -215,7 +233,8 @@ async function relayStream(s){
     send(['ping',Math.round(now)]);
     if(s.opened){
       $('name').textContent=s.name;
-      $('stats').textContent=(s.rtt??'–')+' ms 往返 · '+Math.round(frames*1000/(now-prev))+' fps · '+surface.width+'×'+surface.height+' · 采集编码 '+s.cost+' ms';
+      $('route').textContent='应急加密中继 · ppng.io'+(s.rtt>200?' · 高延迟':'');
+      $('stats').textContent=(s.rtt??'–')+' ms 控制到回帧 · '+Math.round(frames*1000/(now-prev))+' fps · '+surface.width+'×'+surface.height+' · 采集编码 '+s.cost+' ms';
     }
     frames=0;prev=now;
   },1000);
@@ -245,81 +264,120 @@ async function relayStream(s){
     const [t,name,cost,key]=JSON.parse(dec.decode(new Uint8Array(buf,2,n)));
     if(t)s.rtt=Math.max(0,Math.round(performance.now()-t));
     s.name=name;s.cost=cost;
-    s.decoder.decode(new EncodedVideoChunk({type:key?'key':'delta',timestamp:seq*50000,data:new Uint8Array(buf,2+n)}));
+    s.decoder.decode(new EncodedVideoChunk({type:key?'key':'delta',timestamp:seq*33333,data:new Uint8Array(buf,2+n)}));
   }
 }
+function retire(s){
+  clearTimeout(s.deadline);
+  if(s.pc)s.pc.ontrack=s.pc.onconnectionstatechange=null;
+  if(s.channel)s.channel.onclose=s.channel.onopen=s.channel.onmessage=null;
+  s.pc?.close();
+  canvas.srcObject=null;painted=false;
+}
 function switchRoute(s){
-  if(s!==active||s.opened||s.relay)return;
-  if(!s.keys)return finish(s,s.failure||'直连失败');
-  s.relay=true;clearTimeout(s.deadline);
-  s.pc.ontrack=s.pc.onconnectionstatechange=null;
-  s.channel.onclose=s.channel.onopen=s.channel.onmessage=null;
-  s.pc.close();canvas.srcObject=null;painted=false;
-  $('err').textContent='直连未建立，正在连接加密中继…';
-  s.deadline=setTimeout(()=>finish(s,'中继超时，请检查 ppng.io 的可达性和浏览器流式上传支持。'),28000);
+  if(s!==active||s.opened||s.relay||!s.failure)return;
+  retire(s);
+  if(s.retry){
+    const last=s.id;
+    s.id={...last,sid:hex(crypto.getRandomValues(new Uint8Array(16)))};
+    s.retry=false;s.failure=null;
+    startPeer(s,last.sid).catch(e=>finish(s,e.message));
+    return;
+  }
+  if(!s.keys)return finish(s,s.failure);
+  s.relay=true;
+  $('err').textContent='WebRTC 未连通，正在连接应急中继。此线路可能延迟较高。';
+  s.deadline=setTimeout(()=>finish(s,'中继超时，请检查 ppng.io 和浏览器流式上传支持。'),28000);
   relayStream(s).catch(e=>finish(s,e.message==='Failed to fetch'?'中继连接失败，请检查网络。':e.message));
+}
+async function startPeer(s,previous){
+  const id=s.id;
+  const turn=!!(previous && s.keys && s.turn);
+  const servers=[{urls:previous?'stun:stun.l.google.com:19302':'stun:stun.cloudflare.com:3478'}];
+  if(turn)servers.push(s.turn);
+  s.usedTurnServer=turn;
+  $('err').textContent=previous?(turn?'首次直连失败。正在重试直连并检查指定 TURN…':'首次直连未成功，正在更换端口和探测服务重试…'):'收集可用的直连地址…';
+  s.deadline=setTimeout(()=>finish(s,'未收到主机响应。请核对连接码、两端时间和 ppng.io 可达性。'),36000);
+  const pc=s.pc=new RTCPeerConnection({iceServers:servers,bundlePolicy:'max-bundle'});
+  const tr=pc.addTransceiver('video',{direction:'recvonly'});
+  const codecs=RTCRtpReceiver.getCapabilities('video').codecs.filter(c=>c.mimeType.toLowerCase()==='video/h264'&&/packetization-mode=1/.test(c.sdpFmtpLine));
+  if(!codecs.length)throw Error('当前浏览器不支持 H.264 WebRTC，请改用新版 Edge 或 Chrome');
+  tr.setCodecPreferences(codecs);
+  pc.ontrack=e=>{
+    if(active!==s||s.pc!==pc||s.relay)return;
+    try{if('jitterBufferTarget' in e.receiver)e.receiver.jitterBufferTarget=0}catch{}
+    canvas.srcObject=new MediaStream([e.track]);
+  };
+  const ch=s.channel=pc.createDataChannel('controls');
+  ch.onopen=()=>{
+    if(active!==s||s.pc!==pc||s.relay)return;
+    clearTimeout(s.deadline);s.keys=s.id=s.turn=null;
+    s.opened=s.last=performance.now();
+    $('gate').hidden=true;$('room').hidden=false;$('name').textContent="Ubuntu";$('route').textContent=turn?'检查线路':'直连';$('stats').textContent='';
+    setControl(false);send(['mode',+$('mode').value]);fit();note('已连接 · 仅观看');
+    s.timer=setInterval(()=>measure(s),1000);measure(s);
+  };
+  ch.onmessage=e=>{
+    if(active!==s||s.pc!==pc)return;
+    const [type,t,name,cost]=JSON.parse(e.data);
+    if(type==='pong'){s.last=performance.now();s.rtt=Math.max(0,Math.round(s.last-t));s.cost=cost;$('name').textContent=name}
+  };
+  ch.onclose=()=>{if(s.pc!==pc)return;if(s.opened)finish(s,'连接已断开');else switchRoute(s)};
+  pc.onconnectionstatechange=()=>{if(s.pc===pc&&pc.connectionState==='failed'){if(s.opened)finish(s,'WebRTC 已断开');else switchRoute(s)}};
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise(resolve=>{
+    const timer=setTimeout(resolve,turn?6500:4200);
+    const check=()=>{if(pc.iceGatheringState==='complete'){clearTimeout(timer);resolve()}};
+    pc.onicegatheringstatechange=check;check();
+  });
+  if(active!==s||s.pc!==pc)return;
+  const suffix=previous?'a=x-fd-repeat:'+previous+'\r\n':'a=x-fd-retry:1\r\n'+(s.allow?'a=x-fd-fallback:2\r\n':'');
+  const offer=pc.localDescription.sdp+suffix;
+  const wire=await seal(id,offer,turn);
+  let reply=await exchange(s,id,wire);
+  if(active!==s||s.pc!==pc)return;
+  const extra=reply.match(/a=x-fd-session:([A-Za-z0-9+/=]+)\r\n$/);
+  if(extra){
+    reply=reply.slice(0,extra.index);
+    if(s.allow){
+      s.keys=bin(extra[1]);
+      if(s.keys.length!==64)throw Error('中继参数不完整');
+    }
+  }
+  const retry='a=x-fd-retry:1\r\n';
+  s.retry=!previous&&reply.endsWith(retry);
+  if(s.retry)reply=reply.slice(0,-retry.length);
+  const mapped=v=>new Set(v.split('\r\n').filter(l=>l.startsWith('a=candidate:')&&l.includes(' typ srflx')).map(l=>l.split(' ').slice(4,6).join(' '))).size;
+  const diag='公网映射 · 本机 '+mapped(offer)+' / 对端 '+mapped(reply);
+  s.failure='配对成功，'+(previous?'两次':'')+'直连未建立。'+diag+'。请核实双方网络是否允许 UDP。';
+  if(s.allow&&!s.keys)s.failure+=' 请更新 Ubuntu 并选择 YES 以允许备用中继。';
+  $('err').textContent=(previous?'第二次尝试':'已配对，先尝试直连')+'。'+diag+(turn?(/ typ relay /.test(offer)?' · 已获得 TURN 地址':' · 指定 TURN 未返回可用地址'):'');
+  clearTimeout(s.deadline);
+  s.deadline=setTimeout(()=>switchRoute(s),s.retry?4800:s.keys?7600:18000);
+  try{await pc.setRemoteDescription({type:'answer',sdp:reply})}
+  catch(err){if(active===s&&s.pc===pc&&!s.relay)throw err}
 }
 
 $('connect').onsubmit=async e=>{
   e.preventDefault();if(active)return;
-  const s=active={cancel:new AbortController()};
-  $('go').disabled=true;$('go').textContent='正在连接…';$('err').textContent='收集可用的直连地址…';
-  s.deadline=setTimeout(()=>finish(s,'未收到主机响应。请核对连接码、主机在线状态、两端时间和 ppng.io 可达性。'),38000);
+  const s=active={cancel:new AbortController(),allow:$('policy').value==='auto'};
+  $('go').disabled=true;$('go').textContent='正在连接…';
   try{
     if(!crypto.subtle||!window.RTCPeerConnection||!window.CompressionStream)throw Error('请用新版 Edge 或 Chrome 打开');
-    const value=$('pin').value.trim();$('pin').value='';
-    const id=await identity(value);
-    const pc=s.pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.cloudflare.com:3478'}],bundlePolicy:'max-bundle'});
-    const tr=pc.addTransceiver('video',{direction:'recvonly'});
-    const codecs=RTCRtpReceiver.getCapabilities('video').codecs.filter(c=>c.mimeType.toLowerCase()==='video/h264'&&/packetization-mode=1/.test(c.sdpFmtpLine));
-    if(!codecs.length)throw Error('当前浏览器不支持 H.264 WebRTC，请改用新版 Edge 或 Chrome');
-    tr.setCodecPreferences(codecs);
-    pc.ontrack=e=>{if(active===s)canvas.srcObject=new MediaStream([e.track])};
-    const ch=s.channel=pc.createDataChannel('controls');
-    ch.onopen=()=>{
-      if(active!==s||s.relay)return;
-      clearTimeout(s.deadline);s.keys=null;
-      s.opened=s.last=performance.now();
-      $('gate').hidden=true;$('room').hidden=false;$('name').textContent="Ubuntu";$('route').textContent='直连';$('stats').textContent='';
-      setControl(false);send(['mode',+$('mode').value]);fit();note('已直连 · 仅观看');
-      s.timer=setInterval(()=>measure(s),1000);measure(s);
-    };
-    ch.onmessage=e=>{
-      if(active!==s)return;
-      const [type,t,name,cost]=JSON.parse(e.data);
-      if(type==='pong'){s.last=performance.now();s.rtt=Math.max(0,Math.round(s.last-t));s.cost=cost;$('name').textContent=name}
-    };
-    ch.onclose=()=>{if(s.opened)finish(s,'连接已断开');else if(s.failure)switchRoute(s)};
-    pc.onconnectionstatechange=()=>{if(pc.connectionState==='failed'&&s.failure){if(s.opened)finish(s,'直连已断开');else switchRoute(s)}};
-    await pc.setLocalDescription(await pc.createOffer());
-    await new Promise(resolve=>{
-      const timer=setTimeout(resolve,7000);
-      const check=()=>{if(pc.iceGatheringState==='complete'){clearTimeout(timer);resolve()}};
-      pc.onicegatheringstatechange=check;check();
-    });
-    if(active!==s)return;
-    const allow=$('policy').value==='auto';
-    const offer=pc.localDescription.sdp+(allow?'a=x-fd-fallback:2\r\n':'');
-    $('err').textContent='连接加密配对服务…';
-    let reply=await exchange(s,id,await seal(id,offer));
-    if(active!==s)return;
-    const extra=reply.match(/a=x-fd-session:([A-Za-z0-9+/=]+)\r\n$/);
-    if(extra){
-      reply=reply.slice(0,extra.index);
-      if(allow){
-        s.keys=bin(extra[1]);
-        if(s.keys.length!==64)throw Error('中继参数不完整');
-      }
+    const uri=$('turnURL').value.trim();
+    if(s.allow&&uri){
+      if(!/^turns?:[a-z0-9.-]+:\d{1,5}(\?transport=(tcp|udp))?$/i.test(uri)||!$('turnUser').value||!$('turnPass').value)throw Error('请填写有效的 TURN 地址、用户名及临时密码，或清空地址使用默认线路。');
+      s.turn={urls:uri,username:$('turnUser').value,credential:$('turnPass').value};
     }
-    const mapped=v=>v.includes(' typ srflx')?'有':'无';
-    const diag='公网映射候选 · 本机'+mapped(offer)+' / 对端'+mapped(reply);
-    s.failure='配对成功，但未建立直连，已停止。'+diag+'。请检查双方 UDP、IPv6 和公司网络策略。';
-    if(allow&&!s.keys)s.failure+=' 中继不可用。请在 Ubuntu 使用 v0.1.2 并选择 YES。';
-    $('err').textContent='配对成功，正在尝试直连。'+(s.keys?'约 10 秒后可自动切换中继。':diag);
-    clearTimeout(s.deadline);s.deadline=setTimeout(()=>switchRoute(s),s.keys?10000:23000);
-    await pc.setRemoteDescription({type:'answer',sdp:reply});
-  }catch(err){finish(s,err.message==='Failed to fetch'?'配对连接已中断，请检查 ppng.io 可达性。':err.message)}
+    $('turnPass').value='';
+    const value=$('pin').value.trim();$('pin').value='';
+    s.id=await identity(value);
+    if(active===s)await startPeer(s,null);
+  }catch(err){finish(s,err.message==='Failed to fetch'?'配对连接已中断，请检查网络。':err.message)}
 };
+
+
+$('policy').onchange=()=>{$('advanced').hidden=$('policy').value!=='auto'};
 $('bye').onclick=()=>finish(active,'已断开');
 
 $('toggle').onclick=()=>{setControl(!live);note(live?'可点击、拖动和输入':'已暂停控制')};
@@ -341,7 +399,8 @@ canvas.onpointerdown=e=>{
 let moved=0;
 canvas.onpointermove=e=>{
   if(!live||!painted||(finger&&finger.id!==e.pointerId)||(!finger&&e.pointerType!=='mouse'))return;
-  const now=performance.now();if(now-moved<12)return;moved=now;point(e,'move');
+  if(active?.channel?.bufferedAmount>8192)return;
+  const now=performance.now();if(now-moved<8)return;moved=now;point(e,'move');
 };
 canvas.onpointerup=e=>{if(finger?.id===e.pointerId){point(e,'up',finger.button);finger=null}};
 canvas.onlostpointercapture=canvas.onpointercancel=e=>{if(finger?.id===e.pointerId)release()};
