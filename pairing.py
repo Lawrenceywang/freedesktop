@@ -13,7 +13,7 @@ STUN = "stun:stun.cloudflare.com:3478"
 
 
 def topic(key):
-    return "freedesktop3" + hashlib.sha256(key).hexdigest()[:40]
+    return "freedesktop010" + hashlib.sha256(key).hexdigest()[:40]
 
 
 def validate(sdp):

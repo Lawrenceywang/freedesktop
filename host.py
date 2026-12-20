@@ -1,4 +1,4 @@
-"""freedesktop 0.3 preview • Ubuntu Xorg host, no service or auto-start."""
+"""freedesktop 0.1.0 preview • Ubuntu Xorg host, no service or auto-start."""
 import sys
 from pathlib import Path
 BASE = Path(__file__).resolve().parent
@@ -143,7 +143,7 @@ async def serve(device, key):
 if __name__ == "__main__":
     if not os.getenv("DISPLAY") or os.getenv("XDG_SESSION_TYPE", "x11") != "x11":
         sys.exit("请登录 Ubuntu on Xorg 后在桌面终端启动。此版不支持 Wayland。")
-    print("freedesktop 0.3 预览版  |  Ubuntu → Windows  |  仅直连")
+    print("freedesktop 0.1.0 预览版  |  Ubuntu → Windows  |  仅直连")
     print("共享整个已登录的桌面。持连接码者可观看并操作，直至本程序退出。")
     print("使用 ntfy.sh 传送加密的配对信息，使用 Cloudflare STUN 探测地址。")
     print("第三方可见网络地址和时间。请确认你有权共享此电脑并使用这些服务。")

@@ -10,7 +10,7 @@ src = Path(__file__).resolve().parent
 wheels, out = map(Path, sys.argv[1:3])
 out.mkdir(exist_ok=True)
 manifest = (src/"wheels.sha256").read_text().splitlines()
-name = "freedesktop-0.3-ubuntu22.04-x86_64.tar.gz"
+name = "freedesktop-0.1.0-ubuntu22.04-x86_64.tar.gz"
 with tarfile.open(out/name, "w:gz", compresslevel=4) as dest:
     files = set()
     def add(path, data, mode=0o644):
@@ -38,7 +38,7 @@ with tarfile.open(out/name) as arc:
     assert not any(".data/purelib" in n or ".data/platlib" in n for n in arc.getnames())
     assert any("libavcodec" in n for n in arc.getnames())
 print("Ubuntu archive verified", len(files), "files")
-with zipfile.ZipFile(out/"freedesktop-0.3-source.zip","w",zipfile.ZIP_DEFLATED) as bundle:
+with zipfile.ZipFile(out/"freedesktop-0.1.0-source.zip","w",zipfile.ZIP_DEFLATED) as bundle:
     for file in src.iterdir():
         if file.is_file():
             bundle.write(file, "freedesktop/"+file.name)

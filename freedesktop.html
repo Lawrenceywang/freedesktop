@@ -17,7 +17,7 @@ footer{overflow-x:auto;white-space:nowrap}footer>*{flex-shrink:0}#composer{borde
 @media(max-width:650px),(max-height:510px){header,footer,#composer{gap:6px;padding:6px 8px}header{font-size:12px}button,select{font-size:13px;padding:5px 10px;min-height:38px}#stats{font-size:12px}.glyph{width:26px}}
 </style></head><body>
 <div id="gate"><form id="connect"><div class="logo"><svg class="glyph" viewBox="0 0 40 32" fill="none" stroke="currentColor" stroke-width="2.6"><rect x="2" y="2" width="31" height="23" rx="5"/><path d="M10 30h16m-8-5v5"/><path d="M20 13l17 6-7 3-3 7z" fill="#112328"/></svg>freedesktop</div>
-<h1>连接 Ubuntu 桌面</h1><p id="host">仅直连 &nbsp;·&nbsp; WebRTC &nbsp;·&nbsp; 0.3 预览版</p>
+<h1>连接 Ubuntu 桌面</h1><p id="host">仅直连 &nbsp;·&nbsp; WebRTC &nbsp;·&nbsp; 0.1.0 预览版</p>
 <label for="pin">输入主机窗口中的连接码</label><input id="pin" type="password" placeholder="粘贴 43 位连接码" autocomplete="off" spellcheck="false" required maxlength="64">
 <button id="go" class="primary">连接桌面</button><p id="err" role="alert"></p>
 <p style="font-size:13px;margin:20px 0 0">连接后先预览，点击「开始控制」才发送键鼠。<br>使用 ntfy.sh 交换加密的连接信息，使用 Cloudflare STUN 探测地址。两项服务可见网络地址及时间。请仅连接获准的设备。</p></form></div>
@@ -38,7 +38,7 @@ async function transform(data,method){
 async function identity(pin){
   if(!/^[a-zA-Z0-9_-]{43}$/.test(pin))throw Error('请粘贴 Ubuntu 端显示的完整连接码');
   const bytes=bin(pin.replace(/-/g,'+').replace(/_/g,'/')+'=');
-  const topic='freedesktop3'+hex(await crypto.subtle.digest("SHA-256",bytes)).slice(0,40);
+  const topic='freedesktop010'+hex(await crypto.subtle.digest("SHA-256",bytes)).slice(0,40);
   const key=await crypto.subtle.importKey('raw',bytes,'AES-GCM',false,['encrypt','decrypt']);
   return {key,topic,sid:hex(crypto.getRandomValues(new Uint8Array(16)))};
 }

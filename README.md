@@ -1,10 +1,10 @@
-# freedesktop 0.3 直连预览版
+# freedesktop 0.1.0 直连预览版
 
 用 Windows 控制 Ubuntu 22.04 x86_64 的当前 Xorg 桌面。此版聚焦这个方向，未包含 Android、反向控制、传文件、剪贴板、音频或远程开机。无需安装 Tailscale，无需注册账号或自备服务器。
 
 ## 下载预览版
 
-[Windows 启动器](https://github.com/Lawrenceywang/freedesktop/releases/download/v0.3.0/freedesktop-0.3-windows.exe) · [浏览器版](https://github.com/Lawrenceywang/freedesktop/releases/download/v0.3.0/freedesktop-0.3-windows.html) · [Ubuntu 22.04 x86_64](https://github.com/Lawrenceywang/freedesktop/releases/download/v0.3.0/freedesktop-0.3-ubuntu22.04-x86_64.tar.gz) · [SHA-256 校验](https://github.com/Lawrenceywang/freedesktop/releases/download/v0.3.0/SHA256SUMS.txt)
+[Windows 启动器](https://github.com/Lawrenceywang/freedesktop/releases/download/v0.1.0/freedesktop-0.1.0-windows.exe) · [浏览器版](https://github.com/Lawrenceywang/freedesktop/releases/download/v0.1.0/freedesktop-0.1.0-windows.html) · [Ubuntu 22.04 x86_64](https://github.com/Lawrenceywang/freedesktop/releases/download/v0.1.0/freedesktop-0.1.0-ubuntu22.04-x86_64.tar.gz) · [SHA-256 校验](https://github.com/Lawrenceywang/freedesktop/releases/download/v0.1.0/SHA256SUMS.txt)
 
 ## 首次启动
 
@@ -12,12 +12,12 @@
 2. 下载 Ubuntu 压缩包，在压缩包所在目录打开终端，以普通用户执行以下两行。
 
 ```sh
-tar -xzf freedesktop-0.3-ubuntu22.04-x86_64.tar.gz
+tar -xzf freedesktop-0.1.0-ubuntu22.04-x86_64.tar.gz
 ./freedesktop/freedesktop
 ```
 
 3. 核实有权共享此电脑、桌面内容及使用下列第三方服务后输入 YES。请私下保存 43 位连接码，等看到“配对服务在线”。仅在自己的控制端输入，切勿转发或截图。保持终端运行。只要本次程序仍在运行，持码者可多次连接并控制整个桌面。单次只支持一台控制端。按 Ctrl+C 停止共享并撤销连接码。
-4. Windows 双击 freedesktop-0.3-windows.html，用新版 Chrome 或 Edge 打开。也可以双击未签名的 exe 启动器，它将同一页面写入当前用户的 %LOCALAPPDATA%\freedesktop 并用默认浏览器打开。两者任选其一。无需管理员权限。
+4. Windows 双击 freedesktop-0.1.0-windows.html，用新版 Chrome 或 Edge 打开。也可以双击未签名的 exe 启动器，它将同一页面写入当前用户的 %LOCALAPPDATA%\freedesktop 并用默认浏览器打开。两者任选其一。无需管理员权限。
 5. 粘贴连接码，点“连接桌面”。默认仅观看，点“开始控制”才发送键鼠。切换标签页会暂停控制。部分浏览器或系统快捷键无法传递。若延迟或丢包高，先选“流畅”。点“断开”只结束本次连接。
 
 ## 限制与隐私
@@ -47,7 +47,7 @@ python3 build.py wheels dist
 Windows 在有 .NET Framework 的 PowerShell 下编译启动器。
 
 ```powershell
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /target:winexe /optimize+ /out:freedesktop-0.3-windows.exe /resource:freedesktop.html,freedesktop.html Launcher.cs
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /target:winexe /optimize+ /out:freedesktop-0.1.0-windows.exe /resource:freedesktop.html,freedesktop.html Launcher.cs
 ```
 
 安装依赖的开发环境下执行 `python test_direct.py`。在 Ubuntu 包解压目录内可用 `PYTHONPATH=lib /usr/bin/python3 test_direct.py`。浏览器互通测试 `python test_browser.py` 另需 Playwright 和 Chrome，仅用模拟图像和模拟输入，不调用桌面采集或真实输入。
