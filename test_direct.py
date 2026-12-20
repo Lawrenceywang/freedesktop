@@ -9,6 +9,21 @@ from pairing import seal, unseal, validate
 from cryptography.exceptions import InvalidTag
 
 class TestDirect(unittest.IsolatedAsyncioTestCase):
+    def test_stream_integrity(self):
+        from io import BytesIO
+        from host import frame, read_frame, AESGCM
+        key = AESGCM(os.urandom(32))
+        packet = frame(key,0,b'["hello",2]',b'controls')
+        self.assertEqual(read_frame(BytesIO(packet),key,0,b'controls'),b'["hello",2]')
+        with self.assertRaises(InvalidTag):
+            read_frame(BytesIO(packet),key,1,b'controls')
+        with self.assertRaises(InvalidTag):
+            read_frame(BytesIO(packet),key,0,b'video')
+        with self.assertRaises(EOFError):
+            read_frame(BytesIO(packet[:-1]),key,0,b'controls')
+        with self.assertRaises(ValueError):
+            read_frame(BytesIO(b'\xff'*4),key,0,b'controls')
+
     def test_nvenc_fallback(self):
         video = Screen(lambda: Image.new("RGB",(640,360),"navy"))
         try:
