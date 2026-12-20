@@ -2,6 +2,12 @@
 
 用 Windows 控制 Ubuntu 22.04 x86_64 的当前 Xorg 桌面。此版聚焦这个方向，未包含 Android、反向控制、传文件、剪贴板、音频或远程开机。无需安装 Tailscale，无需注册账号或自备服务器。
 
+## 在线控制
+
+[打开 freedesktop 网页控制端](https://lawrenceywang.github.io/freedesktop/)
+
+在新版 Chrome 或 Edge 中打开上面的链接。控制端无需下载文件，Ubuntu 被控端仍需先启动并保持运行。请核对网址后再输入连接码。
+
 ## 下载预览版
 
 [Windows 启动器](https://github.com/Lawrenceywang/freedesktop/releases/download/v0.1.0/freedesktop-0.1.0-windows.exe) · [浏览器版](https://github.com/Lawrenceywang/freedesktop/releases/download/v0.1.0/freedesktop-0.1.0-windows.html) · [Ubuntu 22.04 x86_64](https://github.com/Lawrenceywang/freedesktop/releases/download/v0.1.0/freedesktop-0.1.0-ubuntu22.04-x86_64.tar.gz) · [SHA-256 校验](https://github.com/Lawrenceywang/freedesktop/releases/download/v0.1.0/SHA256SUMS.txt)
@@ -17,7 +23,7 @@ tar -xzf freedesktop-0.1.0-ubuntu22.04-x86_64.tar.gz
 ```
 
 3. 核实有权共享此电脑、桌面内容及使用下列第三方服务后输入 YES。请私下保存 43 位连接码，等看到“配对服务在线”。仅在自己的控制端输入，切勿转发或截图。保持终端运行。只要本次程序仍在运行，持码者可多次连接并控制整个桌面。单次只支持一台控制端。按 Ctrl+C 停止共享并撤销连接码。
-4. Windows 双击 freedesktop-0.1.0-windows.html，用新版 Chrome 或 Edge 打开。也可以双击未签名的 exe 启动器，它将同一页面写入当前用户的 %LOCALAPPDATA%\freedesktop 并用默认浏览器打开。两者任选其一。无需管理员权限。
+4. Windows 可直接[打开网页控制端](https://lawrenceywang.github.io/freedesktop/)。若要使用本地版，双击 freedesktop-0.1.0-windows.html，用新版 Chrome 或 Edge 打开。也可以双击未签名的 exe 启动器，它将同一页面写入当前用户的 %LOCALAPPDATA%\freedesktop 并用默认浏览器打开。两者任选其一。无需管理员权限。
 5. 粘贴连接码，点“连接桌面”。默认仅观看，点“开始控制”才发送键鼠。切换标签页会暂停控制。部分浏览器或系统快捷键无法传递。若延迟或丢包高，先选“流畅”。点“断开”只结束本次连接。
 
 ## 限制与隐私
@@ -51,3 +57,7 @@ Windows 在有 .NET Framework 的 PowerShell 下编译启动器。
 ```
 
 安装依赖的开发环境下执行 `python test_direct.py`。在 Ubuntu 包解压目录内可用 `PYTHONPATH=lib /usr/bin/python3 test_direct.py`。浏览器互通测试 `python test_browser.py` 另需 Playwright 和 Chrome，仅用模拟图像和模拟输入，不调用桌面采集或真实输入。
+
+## 网页部署
+
+GitHub Pages 从 main 分支的 docs 目录发布。修改控制端后，将 freedesktop.html 同步为 docs/index.html，再验证网页版本与被控端的兼容性。
