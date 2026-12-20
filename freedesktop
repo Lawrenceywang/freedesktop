@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+if [ "$(uname -m)" != x86_64 ] || ! /usr/bin/python3 -I -c 'import sys;sys.exit(sys.version_info[:2]!=(3,10))'; then
+    echo "此包适用于 Ubuntu 22.04 x86_64 和系统 Python 3.10。"
+    exit 1
+fi
+exec /usr/bin/python3 -I -u host.py

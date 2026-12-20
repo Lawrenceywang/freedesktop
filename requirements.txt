@@ -1,0 +1,17 @@
+aioice==0.10.2
+aiortc==1.15.0
+av==17.1.0
+cffi==2.1.1
+cryptography==46.0.7
+dnspython==2.8.0
+google_crc32c==1.9.1
+ifaddr==0.2.0
+mss==10.2.0
+pillow==12.3.0
+pycparser==3.11
+pyee==13.0.1
+pylibsrtp==1.0.0
+pyopenssl==25.3.0
+python_xlib==0.33
+six==1.17.0
+typing_extensions==4.16.0
