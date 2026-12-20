@@ -70,13 +70,14 @@ async def test(folder):
                     await page.click('#go')
                     assert '6 位数字' in await page.inner_text('#err')
                     await page.fill('#pin',f"{(int(pin)+1)%1000000:06}")
-                    await page.click('#go')
                     await page.wait_for_selector("#err:has-text('PIN 不正确')",timeout=5000)
                     assert not calls
                     await page.fill('#pin',pin)
-                    await page.click('#go')
                     await page.wait_for_function("document.querySelector('video').videoWidth===640",timeout=15000)
-                    assert len(calls)==1 and not session.enabled
+                    await page.wait_for_timeout(200)
+                    assert len(calls)==1 and session.enabled
+                    assert not await page.input_value('#pin')
+                    assert not await page.is_visible('#options')
                     await page.click('#bye')
                     await page.reload()
                     assert '6 位 PIN' in await page.inner_text('#pinTitle')

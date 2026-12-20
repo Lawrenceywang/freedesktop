@@ -1,11 +1,12 @@
-"""freedesktop 0.1.2 preview • Ubuntu Xorg host, no service or auto-start."""
+"""freedesktop 0.1.3 preview • Ubuntu Xorg host, no service or auto-start."""
 import sys
 from pathlib import Path
 BASE = Path(__file__).resolve().parent
 PAIR_ARCHIVE = BASE if BASE.suffix == ".pyz" else None
 if BASE.suffix == ".pyz":
     BASE = BASE.parent
-    sys.path.insert(0, str(BASE/"lib"))
+    if __name__ == "__main__":
+        sys.path.insert(0, str(BASE/"lib"))
 else:
     sys.path[:0] = [str(BASE), str(BASE/"lib")]
 
@@ -203,7 +204,7 @@ async def run_relay(device, keys, source=None):
         first = await asyncio.wait_for(incoming.get(),18)
         if first != '["hello",2]':
             raise ValueError("invalid relay handshake")
-        print("加密中继已连接 · 默认仅观看 · Ctrl+C 停止",flush=True)
+        print("加密中继已连接 · 正在共享桌面 · Ctrl+C 停止",flush=True)
         threading.Thread(target=write_video,daemon=True).start()
         seq, ack, ping = 0, -1, 0
         outstanding = {}
@@ -391,37 +392,34 @@ def private_pair_key():
     return key
 
 
-if __name__ == "__main__":
+def run_host(paired, allow_relay=True):
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        sys.exit("请在可见的桌面终端中启动。")
     if not os.getenv("DISPLAY") or os.getenv("XDG_SESSION_TYPE", "x11") != "x11":
         sys.exit("请登录 Ubuntu on Xorg 后在桌面终端启动。此版不支持 Wayland。")
-    print("freedesktop 0.1.2 预览版  |  Ubuntu → Windows  |  优先直连")
-    paired = private_pair_key()
-    if paired:
-        print("固定配对 · 共享当前桌面。只在你授权的电脑上运行。")
-        print("专属文件含设备密钥，请勿转发或上传。按 Ctrl+C 停止本次共享。")
-        print("再次运行此文件会恢复同一配对。撤销旧配对请停止并更换整对文件。")
-    else:
-        print("共享整个已登录的桌面。持连接码者可观看并操作，直至本程序退出。")
-    print("使用 ppng.io 传送加密的配对信息，使用 Cloudflare 和 Google STUN 探测地址。")
-    print("第三方可见网络地址和时间。请确认你有权共享此电脑并使用这些服务。")
-    print("选择 YES 后，若直连失败且网页允许中继，可经控制端指定的 TURN 或 ppng.io 转发加密画面和键鼠。")
-    print("服务商可见 IP、时间和流量，可能产生网络流量费用。请确认公司允许使用该服务。")
-    choice = input("YES 允许备用中继，DIRECT 仅直连，其他输入退出 > ").strip().upper()
-    if choice not in ("YES","DIRECT"):
-        sys.exit(0)
+    print("freedesktop 0.1.3 快连  ·  允许查看并控制当前桌面  ·  Ctrl+C 停止")
+    print("通过 ppng.io 交换加密信令，使用 Cloudflare 和 Google STUN。")
+    print("优先直连，失败时允许加密中继。" if allow_relay else "仅直连。")
     device = XInput()
     key = paired or os.urandom(32)
     if paired:
-        print("请在 Windows 打开配套的 freedesktop-windows.html，输入 6 位 PIN。")
-        print("等待连接 · 保持本窗口打开 · Ctrl+C 停止共享", flush=True)
+        print("正在等待 Windows 连接 · 请在专属网页输入 6 位密码", flush=True)
     else:
         print("仅在自己的 Windows 端输入连接码，勿截图或发给他人。")
         print("FD1-"+base64.urlsafe_b64encode(key).decode().rstrip("="))
         print("等待网页连接，保持本窗口打开。按 Ctrl+C 撤销连接码并停止。", flush=True)
     try:
-        asyncio.run(serve(device, key, choice=="YES"))
+        asyncio.run(serve(device, key, allow_relay))
     except KeyboardInterrupt:
         print("共享已关闭。")
     finally:
         device.release()
         device.d.close()
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="共享当前 Xorg 桌面，关闭终端即停止")
+    parser.add_argument("--direct", action="store_true", help="禁止备用中继")
+    args = parser.parse_args()
+    run_host(private_pair_key(), allow_relay=not args.direct)

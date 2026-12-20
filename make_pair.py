@@ -17,7 +17,12 @@ AAD = b"freedesktop/pair/v1"
 def build_pair(location, pin):
     if not re.fullmatch(r"[0-9]{6}", pin):
         raise ValueError("请输入 6 位数字。")
-    template = (SRC / "freedesktop.html").read_text(encoding="utf-8")
+    def resource(name):
+        if SRC.suffix == ".pyz":
+            with zipfile.ZipFile(SRC) as bundle:
+                return bundle.read(name)
+        return (SRC / name).read_bytes()
+    template = resource("freedesktop.html").decode("utf-8")
     if template.count(MARKER) != 1:
         raise ValueError("请使用未绑定的控制端源文件。")
     location = Path(location)
@@ -30,9 +35,9 @@ def build_pair(location, pin):
     protected = AESGCM(wrap).encrypt(nonce, key, AAD)
     profile = "FDP1." + base64.b64encode(salt + nonce + protected).decode("ascii")
     with zipfile.ZipFile(host, "x", zipfile.ZIP_DEFLATED) as arc:
-        arc.write(SRC / "host.py", "__main__.py")
+        arc.writestr("__main__.py", resource("host.py"))
         for name in ("screen.py", "controls.py", "pairing.py"):
-            arc.write(SRC / name, name)
+            arc.writestr(name, resource(name))
         arc.writestr("device.key", key)
     host.chmod(0o600)
     client.write_text(template.replace(MARKER, MARKER.replace('""', '"'+profile+'"')), encoding="utf-8")

@@ -5,6 +5,7 @@ dist/
 wheels/
 *.exe
 *.pyz
+!/freedesktop-quick.pyz
 device.key
 freedesktop-windows.html
 private-pair/

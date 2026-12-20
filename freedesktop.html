@@ -29,7 +29,7 @@ footer{overflow-x:auto;white-space:nowrap}footer>*{flex-shrink:0}#composer{borde
 #pin.numeric::placeholder{letter-spacing:0}
 </style></head><body>
 <div id="gate"><form id="connect"><div class="logo"><svg class="glyph" viewBox="0 0 40 32" fill="none" stroke="currentColor" stroke-width="2.6"><rect x="2" y="2" width="31" height="23" rx="5"/><path d="M10 30h16m-8-5v5"/><path d="M20 13l17 6-7 3-3 7z" fill="#112328"/></svg>freedesktop</div>
-<h1>连接 Ubuntu 桌面</h1><p id="host">优先直连 &nbsp;·&nbsp; WebRTC &nbsp;·&nbsp; 0.1.2 预览版 · 支持直连重试</p>
+<h1>连接 Ubuntu 桌面</h1><p id="host">优先直连 &nbsp;·&nbsp; WebRTC &nbsp;·&nbsp; 0.1.3 快连</p>
 <div id="localPair">
 <span id="pairState">首次使用固定 PIN</span>
 <button type="button" id="chooseDevice">选择配对文件</button>
@@ -39,7 +39,7 @@ footer{overflow-x:auto;white-space:nowrap}footer>*{flex-shrink:0}#composer{borde
 <label for="pin" id="pinTitle">或用 Ubuntu 连接码</label><input id="pin" type="password" placeholder="粘贴 FD1- 开头的完整连接码" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="codeHelp err">
 <div id="codeHelp"><span>选中整行，按 Ctrl+Shift+C 复制</span><span id="codeCount" role="status">0 / 47 位</span></div>
 <label id="keepLabel" hidden style="display:flex;align-items:center;gap:7px;margin-bottom:12px;font-size:13px"><input id="keepPair" style="min-height:auto" type="checkbox">在这台私人电脑记住配对文件，不保存 PIN</label>
-<label for="policy">连接方式</label>
+<div id="options"><label for="policy">连接方式</label>
 <select id="policy" style="width:100%;margin:6px 0 14px"><option value="auto">优先直连，失败后使用应急中继</option><option value="direct">仅直连</option></select>
 <details id="advanced" style="font-size:13px;color:#a6c1c0;margin-bottom:16px">
 <summary style="cursor:pointer">可选 · 就近 TURN 中继</summary>
@@ -47,9 +47,9 @@ footer{overflow-x:auto;white-space:nowrap}footer>*{flex-shrink:0}#composer{borde
 <label>TURN 地址<input style="width:100%" id="turnURL" autocomplete="off" placeholder="turn:relay.example.org:3478"></label>
 <label>用户名<input style="width:100%" id="turnUser" autocomplete="off"></label>
 <label>临时密码<input style="width:100%" id="turnPass" type="password" autocomplete="off"></label>
-</details>
+</details></div>
 <button id="go" class="primary">连接桌面</button><p id="err" role="alert"></p>
-<p style="font-size:13px;margin:20px 0 0">连接后先预览，点击「开始控制」才发送键鼠。<br>使用 Cloudflare 和 Google STUN 探测地址，ppng.io 交换加密配对信息。若两端都允许中继，直连失败后可经指定 TURN 或 ppng.io 转发加密画面和键鼠。服务商可见地址、时间和流量。仅在获准的设备和网络上使用。</p><p style="font-size:13px;margin-bottom:0"><a style="color:#86e5c6" href="https://github.com/Lawrenceywang/freedesktop/releases/tag/v0.1.2" target="_blank" rel="noopener noreferrer">下载或升级 Ubuntu 被控端</a> · 重试及中继需 v0.1.2</p></form></div>
+<p id="help" style="font-size:13px;margin:20px 0 0">使用 Cloudflare 和 Google STUN 探测地址，ppng.io 交换加密信令。直连失败时可通过加密中继转发画面和键鼠。服务商可见地址、时间和流量。仅在获准的设备和网络上使用。</p><p id="download" style="font-size:13px;margin-bottom:0"><a style="color:#86e5c6" href="https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz" target="_blank" rel="noopener noreferrer">下载 Ubuntu 快连版</a> · <a style="color:#86e5c6" href="https://github.com/Lawrenceywang/freedesktop#readme" target="_blank" rel="noopener noreferrer">使用说明</a></p></form></div>
 <div id="room" hidden><header><b id="name"></b><span id="route">检测中</span><span id="stats"></span><button id="bye">断开</button></header>
 <main id="stage"><video id="screen" autoplay muted playsinline disablepictureinpicture></video><div id="tip">等待画面</div></main>
 <footer><button id="toggle" class="primary">开始控制</button><button id="rc">右键</button><button data-key="Enter">回车</button><button data-key="Backspace">退格</button><button data-key="Escape">Esc</button><button data-dir="3">上滚</button><button data-dir="-3">下滚</button>
@@ -145,13 +145,23 @@ let active=null, live=false, right=false, finger=null, painted=false, flashTimer
 const codeInput=$('pin');
 const embeddedPair=document.querySelector('meta[name="freedesktop-pair"]').content;
 const storageKey='freedesktop-pair-v1';
-let devicePair='',failures=0,blockedUntil=0;
+let devicePair='',failures=0,blockedUntil=0,autoSubmit;
 function parsePair(s){
   if(!/^FDP1\.[A-Za-z0-9+/]{102}==$/.test(s))throw Error('请选择专属的 freedesktop-windows.html 配对文件。');
   return s;
 }
 function setDevice(record,saved=false){
+  clearTimeout(autoSubmit);
   devicePair=record;
+  $('options').hidden=!!record;
+  $('localPair').hidden=!!embeddedPair;
+  $('download').hidden=!!embeddedPair;
+  if(record){
+    $('policy').value='auto';
+    $('turnURL').value=$('turnUser').value=$('turnPass').value='';
+    codeInput.maxLength=6;
+    codeInput.focus();
+  }else codeInput.removeAttribute('maxlength');
   codeInput.value='';
   codeInput.classList.toggle('numeric',!!record);
   codeInput.inputMode=record?'numeric':'text';
@@ -162,7 +172,7 @@ function setDevice(record,saved=false){
   $('chooseDevice').hidden=!!record;
   $('keepLabel').hidden=!record||saved||!!embeddedPair;
   $('keepPair').checked=false;
-  $('codeHelp').firstElementChild.textContent=record?'仅在本机解锁配对文件':'选中整行，按 Ctrl+Shift+C 复制';
+  $('codeHelp').firstElementChild.textContent=record?'填完自动连接，前台可直接操作':'选中整行，按 Ctrl+Shift+C 复制';
   showCount();
 }
 async function unlockPair(value){
@@ -224,7 +234,16 @@ function showCount(){
   codeInput.removeAttribute('aria-invalid');
   if(!active)$('err').textContent='';
 }
-codeInput.addEventListener('input',showCount);
+function onInput(){
+  clearTimeout(autoSubmit);
+  showCount();
+  if(devicePair && !active && /^[0-9]{6}$/.test(codeInput.value)){
+    autoSubmit=setTimeout(()=>{
+      if(devicePair&&!active&&!document.hidden&&codeInput.value.length===6)$('connect').requestSubmit();
+    },200);
+  }
+}
+codeInput.addEventListener('input',onInput);
 codeInput.addEventListener('paste',event=>{
   const value=cleanCode(event.clipboardData?.getData('text/plain')||'');
   if(!value)return;
@@ -232,7 +251,7 @@ codeInput.addEventListener('paste',event=>{
   // Pasting a new code replaces an incomplete attempt, including on mobile.
   if(devicePair||value.startsWith('FD1-'))codeInput.value=value;
   else codeInput.setRangeText(value,codeInput.selectionStart,codeInput.selectionEnd,'end');
-  showCount();
+  onInput();
 });
 window.addEventListener('pagehide',()=>{codeInput.value='';showCount()});
 const send=data=>{if(active?.channel?.readyState==='open')active.channel.send(JSON.stringify(data))};
@@ -258,7 +277,7 @@ function finish(s,reason){
   clearTimeout(s.deadline);clearInterval(s.timer);s.cancel.abort();s.pc?.close();
   canvas.srcObject=null;painted=false;
   $('room').hidden=true;$('gate').hidden=false;$('go').disabled=false;$('go').textContent='连接桌面';
-  codeInput.disabled=false;
+  codeInput.disabled=false;codeInput.focus();
   $('err').textContent=reason;
   if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
 }
@@ -347,7 +366,7 @@ async function relayStream(s){
           s.stream=surface.captureStream(30);canvas.srcObject=s.stream;
           $('gate').hidden=true;$('room').hidden=false;$('mode').value='0';
           $('name').textContent=s.name;$('route').textContent='应急加密中继 · ppng.io';$('stats').textContent='';
-          setControl(false);fit();note('直连未建立，已切换到中继 · 仅观看');
+          setControl(!!devicePair&&!document.hidden&&document.hasFocus());fit();note(live?'已切换到中继 · 可操作':'已切换到中继 · 仅观看');
         }
       }finally{frame.close()}
     }
@@ -444,7 +463,7 @@ async function startPeer(s,previous){
     clearTimeout(s.deadline);s.keys=s.id=s.turn=null;
     s.opened=s.last=performance.now();
     $('gate').hidden=true;$('room').hidden=false;$('name').textContent="Ubuntu";$('route').textContent=turn?'检查线路':'直连';$('stats').textContent='';
-    setControl(false);send(['mode',+$('mode').value]);fit();note('已连接 · 仅观看');
+    setControl(!!devicePair&&!document.hidden&&document.hasFocus());send(['mode',+$('mode').value]);fit();note(live?'已连接 · 可操作':'已连接 · 仅观看');
     s.timer=setInterval(()=>measure(s),1000);measure(s);
   };
   ch.onmessage=e=>{
@@ -480,7 +499,7 @@ async function startPeer(s,previous){
   const mapped=v=>new Set(v.split('\r\n').filter(l=>l.startsWith('a=candidate:')&&l.includes(' typ srflx')).map(l=>l.split(' ').slice(4,6).join(' '))).size;
   const diag='公网映射 · 本机 '+mapped(offer)+' / 对端 '+mapped(reply);
   s.failure='配对成功，'+(previous?'两次':'')+'直连未建立。'+diag+'。请核实双方网络是否允许 UDP。';
-  if(s.allow&&!s.keys)s.failure+=' 请更新 Ubuntu 并选择 YES 以允许备用中继。';
+  if(s.allow&&!s.keys)s.failure+=' Ubuntu 端未启用备用中继。';
   $('err').textContent=(previous?'第二次尝试':'已配对，先尝试直连')+'。'+diag+(turn?(/ typ relay /.test(offer)?' · 已获得 TURN 地址':' · 指定 TURN 未返回可用地址'):'');
   clearTimeout(s.deadline);
   s.deadline=setTimeout(()=>switchRoute(s),s.retry?4800:s.keys?7600:18000);
@@ -489,7 +508,7 @@ async function startPeer(s,previous){
 }
 
 $('connect').onsubmit=async e=>{
-  e.preventDefault();if(active)return;
+  e.preventDefault();clearTimeout(autoSubmit);if(active)return;
   const value=cleanCode(codeInput.value);
   const problem=devicePair?(/^[0-9]{6}$/.test(value)?'':'请输入 6 位数字 PIN。'):inspectCode(value);
   if(problem){
@@ -543,9 +562,9 @@ canvas.onpointermove=e=>{
 };
 canvas.onpointerup=e=>{if(finger?.id===e.pointerId){point(e,'up',finger.button);finger=null}};
 canvas.onlostpointercapture=canvas.onpointercancel=e=>{if(finger?.id===e.pointerId)release()};
-canvas.onwheel=e=>{if(live){e.preventDefault();point(e,'move');send(['scroll',-Math.sign(e.deltaY)*2])}};
+canvas.onwheel=e=>{if(live&&painted){e.preventDefault();point(e,'move');send(['scroll',-Math.sign(e.deltaY)*2])}};
 function key(e){
-  if(!live||e.isComposing||['INPUT','SELECT'].includes(e.target.tagName))return;
+  if(!live||!painted||e.isComposing||['INPUT','SELECT'].includes(e.target.tagName))return;
   if(e.key==='F11')return;
   e.preventDefault();send(['key',e.code||e.key,e.key,e.type==='keydown']);
 }
