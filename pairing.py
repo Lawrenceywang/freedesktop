@@ -8,7 +8,6 @@ import time
 import zlib
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-BROKER = "https://ntfy.sh/"
 STUN = "stun:stun.cloudflare.com:3478"
 
 

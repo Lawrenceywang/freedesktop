@@ -1,4 +1,4 @@
-"""Isolated local-only interop test. Requires Playwright and Edge or Chrome."""
+"""Isolated local-only interop test. Add FD_PIPE_TEST=1 for real encrypted signaling using a random key."""
 import asyncio
 import base64
 import os
@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from PIL import Image
 from playwright.async_api import async_playwright
-from host import Screen, Session, answer, new_peer
+from host import Screen, Session, answer, new_peer, take, post
 from pairing import seal, unseal, topic
 
 async def main():
@@ -18,7 +18,7 @@ async def main():
     ended = asyncio.Event()
 
     async def respond(url, body):
-        assert topic(key)+"h?" in url
+        assert topic(key)+"h" in url
         sid, sdp = unseal(key,"offer",body)
         reply = await answer(pc,sdp,screen,session,ended)
         return seal(key,"answer",sid,reply)
@@ -31,29 +31,43 @@ async def main():
             page = await browser.new_page()
             page.on("pageerror", lambda err:print("page error",err))
             await page.expose_function("respond",respond)
+            use_pipe = os.getenv("FD_PIPE_TEST") == "1"
+            async def real_reply():
+                msg = await asyncio.to_thread(take, topic(key)+"h")
+                body = await respond(topic(key)+"h",msg)
+                sid, _ = unseal(key,"offer",msg)
+                await asyncio.to_thread(post,"fd-reply-"+sid,body)
+            task = asyncio.create_task(real_reply()) if use_pipe else None
             await page.add_init_script("""
               const Peer=window.RTCPeerConnection;
               window.RTCPeerConnection=class extends Peer {
                 constructor(cfg){super({...cfg,iceServers:[]})}
               };
-              let push;
-              window.fetch=async(url,opts)=>{
-                if(url.endsWith('c/json')){
-                  return new Response(new ReadableStream({start(c){
-                    push=obj=>c.enqueue(new TextEncoder().encode(JSON.stringify(obj)+'\\n'));
-                    push({event:'open'});
-                  }}));
-                }
-                const body=await window.respond(url,opts.body);
-                push({event:'message',message:body});
-                return new Response('ok');
-              }
             """)
-            await page.goto(Path(__file__).with_name("freedesktop.html").resolve().as_uri())
-            await page.fill("#pin",base64.urlsafe_b64encode(key).decode().rstrip("="))
+            if not use_pipe:
+                await page.add_init_script("""
+                  let reply;
+                  window.fetch=async(url,opts)=>{
+                    if(opts.method==="POST"){
+                      reply=await window.respond(url,opts.body);
+                      return new Response('[INFO] Sent successfully!');
+                    }
+                    return new Response(reply);
+                  }
+                """)
+            site="https://lawrenceywang.github.io/freedesktop/"
+            await page.route(site,lambda r:r.fulfill(path=Path(__file__).with_name("freedesktop.html"),
+                                                   content_type="text/html; charset=utf-8"))
+            await page.goto(site)
+            await page.fill("#pin","A"*43)
+            await page.click("#go")
+            await page.wait_for_selector("#err:has-text('旧版连接码')",timeout=3500)
+            await page.fill("#pin","FD1-"+base64.urlsafe_b64encode(key).decode().rstrip("="))
             await page.click("#go")
             try:
-                await page.wait_for_function("document.querySelector('video').videoWidth===640",timeout=18000)
+                await page.wait_for_function("document.querySelector('video').videoWidth===640",timeout=43000 if use_pipe else 18000)
+                if task:
+                    await asyncio.wait_for(task,5)
                 assert not session.enabled
                 await page.click("#toggle")
                 await page.click("#screen")

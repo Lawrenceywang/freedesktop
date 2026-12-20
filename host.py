@@ -1,4 +1,4 @@
-"""freedesktop 0.1.0 preview • Ubuntu Xorg host, no service or auto-start."""
+"""freedesktop 0.1.1 preview • Ubuntu Xorg host, no service or auto-start."""
 import sys
 from pathlib import Path
 BASE = Path(__file__).resolve().parent
@@ -6,15 +6,15 @@ sys.path[:0] = [str(BASE), str(BASE/"lib")]
 
 import asyncio
 import base64
-import json
 import os
 import threading
 import time
 import urllib.request
+import socket
 from aiortc import (RTCPeerConnection, RTCConfiguration, RTCBundlePolicy,
                     RTCIceServer, RTCSessionDescription, RTCRtpSender)
 from controls import XInput, Session
-from pairing import STUN, BROKER, seal, unseal, topic, validate
+from pairing import STUN, seal, unseal, topic, validate
 from screen import Screen
 
 
@@ -59,36 +59,36 @@ async def answer(pc, sdp, screen, session, ended):
     return reply
 
 
+PIPE = "https://ppng.io/"
+
 def post(destination, data):
-    req = urllib.request.Request(BROKER + destination, data.encode(),
-        headers={"X-Cache": "no", "X-Firebase": "no", "Content-Type": "text/plain"})
-    for attempt in range(2):
-        try:
-            with urllib.request.urlopen(req, timeout=9) as response:
-                response.read(8192)
-                return
-        except OSError:
-            if attempt:
-                raise
-            time.sleep(1)
+    req = urllib.request.Request(PIPE + destination, data.encode("ascii"),
+        headers={"Content-Type": "text/plain", "Cache-Control": "no-store"})
+    with urllib.request.urlopen(req, timeout=18) as response:
+        status = response.read(4096)
+        if b"Sent successfully" not in status:
+            raise RuntimeError("answer not delivered")
+
+
+def take(destination):
+    req = urllib.request.Request(PIPE + destination, headers={"Cache-Control":"no-store"})
+    with urllib.request.urlopen(req, timeout=65) as stream:
+        return stream.read(4001).decode("ascii")
 
 
 def subscribe(destination, loop, receive):
+    # A single, short encrypted offer per GET. Never send a desktop frame here.
     while not loop.is_closed():
         try:
-            with urllib.request.urlopen(BROKER + destination + "/json", timeout=80) as stream:
-                while not loop.is_closed():
-                    line = stream.readline(16384)
-                    if not line:
-                        break
-                    event = json.loads(line)
-                    if event.get("event") == "open":
-                        print("配对服务在线 · 等待 Windows 连接", flush=True)
-                    elif event.get("event") == "message":
-                        loop.call_soon_threadsafe(receive, event.get("message"))
+            msg = take(destination)
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(receive, msg)
+        except (socket.timeout, TimeoutError):
+            continue
         except Exception as err:
-            print("配对服务暂不可用，10 秒后重试", type(err).__name__, flush=True)
-        time.sleep(10)
+            print("配对通道重连中 · ppng.io", type(err).__name__,
+                  getattr(err, "code", ""), flush=True)
+            time.sleep(4)
 
 
 async def serve(device, key):
@@ -122,7 +122,7 @@ async def serve(device, key):
             reply = await asyncio.wait_for(answer(pc, sdp, screen, session, ended), 18)
             print("本机 ICE 候选 · 公网映射", reply.count(" typ srflx"),
                   "· 本地", reply.count(" typ host"), flush=True)
-            await asyncio.to_thread(post, topic(key)+"c", seal(key, "answer", sid, reply))
+            await asyncio.to_thread(post, "fd-reply-"+sid, seal(key, "answer", sid, reply))
             session.last = time.monotonic()
             while not ended.is_set():
                 if time.monotonic()-session.last > 25 or screen.readyState == "ended":
@@ -143,17 +143,17 @@ async def serve(device, key):
 if __name__ == "__main__":
     if not os.getenv("DISPLAY") or os.getenv("XDG_SESSION_TYPE", "x11") != "x11":
         sys.exit("请登录 Ubuntu on Xorg 后在桌面终端启动。此版不支持 Wayland。")
-    print("freedesktop 0.1.0 预览版  |  Ubuntu → Windows  |  仅直连")
+    print("freedesktop 0.1.1 预览版  |  Ubuntu → Windows  |  仅直连")
     print("共享整个已登录的桌面。持连接码者可观看并操作，直至本程序退出。")
-    print("使用 ntfy.sh 传送加密的配对信息，使用 Cloudflare STUN 探测地址。")
+    print("使用 ppng.io 传送加密的配对信息，使用 Cloudflare STUN 探测地址。")
     print("第三方可见网络地址和时间。请确认你有权共享此电脑并使用这些服务。")
-    if input("输入 YES 启用，其他输入退出 > ").strip() != "YES":
+    if input("输入 YES 启用，其他输入退出 > ").strip().upper() != "YES":
         sys.exit(0)
     device = XInput()
     key = os.urandom(32)
     print("仅在自己的 Windows 端输入连接码，勿截图或发给他人。")
-    print(base64.urlsafe_b64encode(key).decode().rstrip("="))
-    print("保持本窗口打开。按 Ctrl+C 撤销连接码并停止。", flush=True)
+    print("FD1-"+base64.urlsafe_b64encode(key).decode().rstrip("="))
+    print("等待网页连接，保持本窗口打开。按 Ctrl+C 撤销连接码并停止。", flush=True)
     try:
         asyncio.run(serve(device, key))
     except KeyboardInterrupt:
