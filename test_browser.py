@@ -83,11 +83,34 @@ async def main():
             await page.route(site,lambda r:r.fulfill(path=Path(__file__).with_name("freedesktop.html"),
                                                    content_type="text/html; charset=utf-8"))
             await page.goto(site)
+            await page.evaluate("""() => {
+                window.testPaste = text => {
+                    const data = new DataTransfer();
+                    data.setData('text/plain', text);
+                    document.getElementById('pin').dispatchEvent(
+                        new ClipboardEvent('paste',{clipboardData:data,cancelable:true,bubbles:true}));
+                };
+                window.pairRequests = 0;
+                const fetchBefore = window.fetch;
+                window.fetch = (...args) => { window.pairRequests++; return fetchBefore(...args) };
+            }""")
             await page.fill("#pin","A"*43)
             await page.click("#go")
             await page.wait_for_selector("#err:has-text('旧版连接码')",timeout=3500)
-            await page.fill("#pin","FD1-"+base64.urlsafe_b64encode(key).decode().rstrip("="))
+            code="FD1-"+base64.urlsafe_b64encode(key).decode().rstrip("=")
+            for bad,tip in [(code[:43],"还差 4 位"),(code[:46],"还差 1 位"),
+                            (code+"-","多了 1 位"),(code[:-1]+"!","无效字符"),
+                            (code+code,"多了 47 位")]:
+                await page.evaluate("value=>testPaste(value)",bad)
+                await page.click("#go")
+                assert tip in await page.inner_text("#err")
+                assert len(await page.input_value("#pin"))==len(bad)
+                assert await page.evaluate("window.pairRequests") == 0
+            await page.evaluate("value=>testPaste(value)", "  "+code[:18]+"\r\n\u200b "+code[18:]+"\u00a0")
+            assert "格式正确" in await page.inner_text("#codeCount")
+            assert await page.inner_text("#err")==""
             await page.click("#go")
+            assert not await page.input_value("#pin")
             try:
                 await page.wait_for_function("document.querySelector('video').videoWidth===640",timeout=43000 if use_pipe else 18000)
                 if task:

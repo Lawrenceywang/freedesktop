@@ -46,5 +46,10 @@ with zipfile.ZipFile(out/"freedesktop-update.pyz", "w", zipfile.ZIP_DEFLATED) as
         patch.write(src/file, file)
 with zipfile.ZipFile(out/"freedesktop-0.1.2-source.zip","w",zipfile.ZIP_DEFLATED) as bundle:
     for file in src.iterdir():
-        if file.is_file():
+        if file.name in {"host.py", "screen.py", "controls.py", "pairing.py", "README.md",
+                         "wheels.sha256", "freedesktop", "test_direct.py", "test_browser.py",
+                         "requirements.txt", "freedesktop.html", "Launcher.cs", "build.py",
+                         ".gitignore", "make_pair.py", "test_pair.py"} and file.is_file():
+            if file.name=="freedesktop.html" and 'content="FDP1.' in file.read_text(encoding="utf-8"):
+                raise ValueError("Do not publish a personal client.")
             bundle.write(file, "freedesktop/"+file.name)

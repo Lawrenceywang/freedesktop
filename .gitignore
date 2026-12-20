@@ -4,3 +4,7 @@ __pycache__/
 dist/
 wheels/
 *.exe
+*.pyz
+device.key
+freedesktop-windows.html
+private-pair/
