@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="freedesktop-pair" content="">
 <meta name="theme-color" content="#0c171b"><title>freedesktop • 个人远控</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#091316;color:#e6f5f4;font:15px/1.5 system-ui,"Microsoft Yahei",sans-serif;overscroll-behavior:none}
@@ -15,10 +16,29 @@ video{display:block;max-width:100%;max-height:100%;width:auto;height:auto;aspect
 #stage.live video{cursor:crosshair}#tip{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);background:#152b31ec;border:1px solid #335154;border-radius:20px;padding:7px 16px;pointer-events:none;text-align:center;white-space:nowrap}
 footer{overflow-x:auto;white-space:nowrap}footer>*{flex-shrink:0}#composer{border-top:1px solid #284247}#typed{flex:1;min-width:0}#mode{margin-left:auto}
 @media(max-width:650px),(max-height:510px){header,footer,#composer{gap:6px;padding:6px 8px}header{font-size:12px}button,select{font-size:13px;padding:5px 10px;min-height:38px}#stats{font-size:12px}.glyph{width:26px}}
+#pin{margin-bottom:5px}
+#pin[aria-invalid=true]{border-color:#f3ab89}
+#codeHelp{display:flex;gap:8px;align-items:baseline;justify-content:space-between;font-size:13px;color:#a6c1c0;margin:0 0 16px}
+#codeCount{flex:none;font-variant-numeric:tabular-nums}
+#codeCount.ready{color:#74e2bc}
+#codeCount.bad{color:#ffbd9d}
+#localPair{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 12px;flex-wrap:wrap;font-size:13px}
+#localPair button{font-size:13px;min-height:32px;padding:4px 10px}
+#localPair span{color:#86e5c6}
+#pin.numeric{letter-spacing:.38em}
+#pin.numeric::placeholder{letter-spacing:0}
 </style></head><body>
 <div id="gate"><form id="connect"><div class="logo"><svg class="glyph" viewBox="0 0 40 32" fill="none" stroke="currentColor" stroke-width="2.6"><rect x="2" y="2" width="31" height="23" rx="5"/><path d="M10 30h16m-8-5v5"/><path d="M20 13l17 6-7 3-3 7z" fill="#112328"/></svg>freedesktop</div>
 <h1>连接 Ubuntu 桌面</h1><p id="host">优先直连 &nbsp;·&nbsp; WebRTC &nbsp;·&nbsp; 0.1.2 预览版 · 支持直连重试</p>
-<label for="pin">输入主机窗口中的连接码</label><input id="pin" type="password" placeholder="粘贴 FD1- 开头的连接码" autocomplete="off" spellcheck="false" required maxlength="64">
+<div id="localPair">
+<span id="pairState">首次使用固定 PIN</span>
+<button type="button" id="chooseDevice">选择配对文件</button>
+<button type="button" id="forgetDevice" hidden>移除配对</button>
+<input id="importPair" type="file" accept=".html" hidden>
+</div>
+<label for="pin" id="pinTitle">或用 Ubuntu 连接码</label><input id="pin" type="password" placeholder="粘贴 FD1- 开头的完整连接码" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="codeHelp err">
+<div id="codeHelp"><span>选中整行，按 Ctrl+Shift+C 复制</span><span id="codeCount" role="status">0 / 47 位</span></div>
+<label id="keepLabel" hidden style="display:flex;align-items:center;gap:7px;margin-bottom:12px;font-size:13px"><input id="keepPair" style="min-height:auto" type="checkbox">在这台私人电脑记住配对文件，不保存 PIN</label>
 <label for="policy">连接方式</label>
 <select id="policy" style="width:100%;margin:6px 0 14px"><option value="auto">优先直连，失败后使用应急中继</option><option value="direct">仅直连</option></select>
 <details id="advanced" style="font-size:13px;color:#a6c1c0;margin-bottom:16px">
@@ -44,12 +64,28 @@ async function transform(data,method){
   const stream=new Blob([data]).stream().pipeThrough(new method("deflate"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
-async function identity(pin){
-  if(/^[a-zA-Z0-9_-]{43}$/.test(pin))throw Error('这是旧版连接码。请先更新 Ubuntu 被控端，再使用 FD1- 开头的新码。');
-  if(!pin.startsWith('FD1-'))throw Error('请粘贴 FD1- 开头的完整连接码');
-  pin=pin.slice(4);
-  if(!/^[a-zA-Z0-9_-]{43}$/.test(pin))throw Error('请粘贴 Ubuntu 端显示的完整连接码');
+function cleanCode(value){
+  // Ignore terminal wrapping and invisible clipboard separators. Never infer
+  // missing key bytes, trim an extra suffix or change case inside the key.
+  return value.replace(/[\s\u200B-\u200F\u2060\uFEFF]/gu,'');
+}
+function inspectCode(pin){
+  const n=Array.from(pin).length;
+  if(!pin.startsWith('FD1-')){
+    if(/^[A-Za-z0-9_-]{43}$/.test(pin))return '可能是旧版连接码，或漏了开头。请从 Ubuntu 终端的 FD1- 开始重新复制整行。';
+    return '连接码应从 FD1- 开始。请只复制连接码这一行。';
+  }
+  if(/[^A-Za-z0-9_-]/.test(pin))return '含有无效字符。请只复制 FD1- 开头的一行，不要连同提示文字一起复制。';
+  if(n<47)return '还差 '+(47-n)+' 位。请从 FD1- 选到行尾，连同中间的短横线和下划线一起复制。';
+  if(n>47)return '多了 '+(n-47)+' 位。请只粘贴一个完整连接码。';
+  return '';
+}
+async function identity(code){
+  const pin=code.slice(4);
   const bytes=bin(pin.replace(/-/g,'+').replace(/_/g,'/')+'=');
+  return sessionIdentity(bytes);
+}
+async function sessionIdentity(bytes){
   const topic='freedesktop010'+hex(await crypto.subtle.digest("SHA-256",bytes)).slice(0,40);
   const key=await crypto.subtle.importKey('raw',bytes,'AES-GCM',false,['encrypt','decrypt']);
   return {key,topic,sid:hex(crypto.getRandomValues(new Uint8Array(16)))};
@@ -106,6 +142,99 @@ async function exchange(s,id,text){
 
 const $=id=>document.getElementById(id), canvas=$('screen');
 let active=null, live=false, right=false, finger=null, painted=false, flashTimer;
+const codeInput=$('pin');
+const embeddedPair=document.querySelector('meta[name="freedesktop-pair"]').content;
+const storageKey='freedesktop-pair-v1';
+let devicePair='',failures=0,blockedUntil=0;
+function parsePair(s){
+  if(!/^FDP1\.[A-Za-z0-9+/]{102}==$/.test(s))throw Error('请选择专属的 freedesktop-windows.html 配对文件。');
+  return s;
+}
+function setDevice(record,saved=false){
+  devicePair=record;
+  codeInput.value='';
+  codeInput.classList.toggle('numeric',!!record);
+  codeInput.inputMode=record?'numeric':'text';
+  $('pinTitle').textContent=record?'6 位 PIN':'或用 Ubuntu 连接码';
+  codeInput.placeholder=record?'输入 6 位数字':'粘贴 FD1- 开头的完整连接码';
+  $('pairState').textContent=record?'已选择专属 Ubuntu 设备':'首次使用固定 PIN';
+  $('forgetDevice').hidden=!record||!!embeddedPair;
+  $('chooseDevice').hidden=!!record;
+  $('keepLabel').hidden=!record||saved||!!embeddedPair;
+  $('keepPair').checked=false;
+  $('codeHelp').firstElementChild.textContent=record?'仅在本机解锁配对文件':'选中整行，按 Ctrl+Shift+C 复制';
+  showCount();
+}
+async function unlockPair(value){
+  if(Date.now()<blockedUntil)throw Error('PIN 错误次数过多，请稍后再试。');
+  const payload=bin(parsePair(devicePair).slice(5));
+  const secret=await crypto.subtle.importKey('raw',utf.encode(value),'PBKDF2',false,['deriveKey']);
+  const wrap=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',
+      salt:payload.slice(0,16),iterations:600000},secret,{name:'AES-GCM',length:256},false,['decrypt']);
+  let plain;
+  try{
+    plain=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:payload.slice(16,28),
+        additionalData:utf.encode('freedesktop/pair/v1')},wrap,payload.slice(28)));
+  }catch{
+    if(++failures>=5){
+      failures=0;blockedUntil=Date.now()+30000;
+      throw Error('PIN 连续错误，请 30 秒后重试。');
+    }
+    throw Error('PIN 不正确或配对文件损坏，尚未连接。');
+  }
+  failures=0;
+  try{
+    const id=await sessionIdentity(plain);
+    if($('keepPair').checked&&!embeddedPair){
+      try{localStorage.setItem(storageKey,devicePair);$('keepLabel').hidden=true}
+      catch{$('keepPair').checked=false}
+    }
+    return id;
+  }finally{plain.fill(0)}
+}
+$('chooseDevice').onclick=()=>{if(!active)$('importPair').click()};
+$('importPair').onchange=async()=>{
+  const file=$('importPair').files[0];$('importPair').value='';
+  if(!file||active)return;
+  try{
+    if(file.size>200000)throw Error('请只选择 Windows 配对文件。');
+    // Treat this as inert text. Never render or evaluate the supplied HTML.
+    const match=(await file.text()).match(/<meta name="freedesktop-pair" content="([^"]+)">/);
+    if(active)return;
+    setDevice(parsePair(match?.[1]||''));
+    codeInput.focus();
+  }catch(e){$('err').textContent=e.message}
+};
+$('forgetDevice').onclick=()=>{
+  if(active)return;
+  try{localStorage.removeItem(storageKey)}catch{}
+  setDevice('');
+};
+if(embeddedPair)setDevice(parsePair(embeddedPair));
+else{
+  try{const saved=localStorage.getItem(storageKey);if(saved)setDevice(parsePair(saved),true)}catch{}
+}
+function showCount(){
+  const value=cleanCode(codeInput.value),n=Array.from(value).length;
+  const ok=devicePair?/^[0-9]{6}$/.test(value):!inspectCode(value);
+  const counter=$('codeCount');
+  const size=devicePair?6:47;
+  counter.textContent=ok&&!devicePair?'格式正确 · 47 / 47 位':n+' / '+size+' 位';
+  counter.className=ok?'ready':n>=size?'bad':'';
+  codeInput.removeAttribute('aria-invalid');
+  if(!active)$('err').textContent='';
+}
+codeInput.addEventListener('input',showCount);
+codeInput.addEventListener('paste',event=>{
+  const value=cleanCode(event.clipboardData?.getData('text/plain')||'');
+  if(!value)return;
+  event.preventDefault();
+  // Pasting a new code replaces an incomplete attempt, including on mobile.
+  if(devicePair||value.startsWith('FD1-'))codeInput.value=value;
+  else codeInput.setRangeText(value,codeInput.selectionStart,codeInput.selectionEnd,'end');
+  showCount();
+});
+window.addEventListener('pagehide',()=>{codeInput.value='';showCount()});
 const send=data=>{if(active?.channel?.readyState==='open')active.channel.send(JSON.stringify(data))};
 const note=msg=>{clearTimeout(flashTimer);$('tip').textContent=msg;$('tip').hidden=false;flashTimer=setTimeout(()=>$('tip').hidden=true,2600)};
 function setControl(value){
@@ -129,6 +258,7 @@ function finish(s,reason){
   clearTimeout(s.deadline);clearInterval(s.timer);s.cancel.abort();s.pc?.close();
   canvas.srcObject=null;painted=false;
   $('room').hidden=true;$('gate').hidden=false;$('go').disabled=false;$('go').textContent='连接桌面';
+  codeInput.disabled=false;
   $('err').textContent=reason;
   if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
 }
@@ -360,6 +490,15 @@ async function startPeer(s,previous){
 
 $('connect').onsubmit=async e=>{
   e.preventDefault();if(active)return;
+  const value=cleanCode(codeInput.value);
+  const problem=devicePair?(/^[0-9]{6}$/.test(value)?'':'请输入 6 位数字 PIN。'):inspectCode(value);
+  if(problem){
+    showCount();
+    $('err').textContent=problem;
+    codeInput.setAttribute('aria-invalid','true');
+    codeInput.focus();codeInput.select();
+    return;
+  }
   const s=active={cancel:new AbortController(),allow:$('policy').value==='auto'};
   $('go').disabled=true;$('go').textContent='正在连接…';
   try{
@@ -370,8 +509,8 @@ $('connect').onsubmit=async e=>{
       s.turn={urls:uri,username:$('turnUser').value,credential:$('turnPass').value};
     }
     $('turnPass').value='';
-    const value=$('pin').value.trim();$('pin').value='';
-    s.id=await identity(value);
+    codeInput.disabled=true;codeInput.value='';showCount();
+    s.id=devicePair?await unlockPair(value):await identity(value);
     if(active===s)await startPeer(s,null);
   }catch(err){finish(s,err.message==='Failed to fetch'?'配对连接已中断，请检查网络。':err.message)}
 };
