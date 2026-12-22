@@ -83,6 +83,7 @@ async function runRelay(s, secret, receive) {
   let nextPost = 0, inFlight = 0, buffered = 0, lastDrawn = -1, lastAck = -1, ackTimer, ackDue = false
   const queue = []
   const uploads = new Set()
+  let applied = -1
   const channel = s.channel = {
     readyState: 'connecting',
     get bufferedAmount() { return buffered },
@@ -103,6 +104,32 @@ async function runRelay(s, secret, receive) {
     }
   }
 
+  async function deliver(index, body) {
+    // The host consumes each numbered endpoint once. Reuse the same sealed
+    // bytes on a transient transport error, never a new input sequence.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      check()
+      if (applied >= index) return
+      const transfer = new AbortController()
+      const cancel = () => transfer.abort()
+      signal.addEventListener('abort', cancel, { once: true })
+      const timeout = setTimeout(cancel, 4000)
+      try {
+        const receipt = await request(up.url + '-' + index, transfer.signal, body)
+        if (receipt.includes('Sent successfully')) return
+        throw Error('中继未能送达控制请求。')
+      } catch (error) {
+        check()
+        if (applied >= index) return
+        if (attempt === 2 || s.leaving) throw error
+        await new Promise(resolve => setTimeout(resolve, 300 * (attempt + 1)))
+      } finally {
+        clearTimeout(timeout)
+        signal.removeEventListener('abort', cancel)
+      }
+    }
+  }
+
   async function post(batch, size) {
     const index = nextPost++
     inFlight++
@@ -111,8 +138,7 @@ async function runRelay(s, secret, receive) {
       const sealed = await crypto.subtle.encrypt(up.params(index), up.key, plain)
       check()
       const body = btoa(String.fromCharCode(...new Uint8Array(sealed)))
-      const receipt = await request(up.url + '-' + index, signal, body)
-      if (!receipt.includes('Sent successfully')) throw Error('中继未能送达控制请求。')
+      await deliver(index, body)
     } catch (error) {
       fail(error)
       return
@@ -170,7 +196,7 @@ async function runRelay(s, secret, receive) {
       check()
       const size = new DataView(data).getUint16(0)
       if (size + 2 > data.byteLength) throw Error('中继画面信息不完整。')
-      const [w, h, x, y, events] = JSON.parse(text.decode(new Uint8Array(data, 2, size)))
+      const [w, h, x, y, events, confirmed] = JSON.parse(text.decode(new Uint8Array(data, 2, size)))
       if (![w, h, x, y].every(Number.isInteger) || w < 1 || h < 1 || w > 8192 || h > 8192 ||
           w * h > 16777216 || x < 0 || y < 0 || !Array.isArray(events) ||
           events.length + pending.length > 256 || !events.every(Array.isArray)) {
@@ -205,6 +231,11 @@ async function runRelay(s, secret, receive) {
       } else {
         if (initial) continue
         lastDrawn = index
+      }
+      s.lastRelayFrame = performance.now()
+      if (Number.isSafeInteger(confirmed) && confirmed > applied && confirmed < nextPost) {
+        applied = confirmed
+        s.relayReplyAt = s.lastRelayFrame
       }
       for (const event of pending) {
         check()

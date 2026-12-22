@@ -12,7 +12,7 @@ import struct
 import threading
 import time
 from urllib.parse import urlsplit
-from urllib.request import Request, getproxies
+from urllib.request import Request, getproxies, proxy_bypass
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -46,9 +46,18 @@ def decode_batch(cipher, seq, data):
     return events
 
 
-def video_packet(cipher, seq, frame, events):
+def video_packet(cipher, seq, frame, events, applied=None):
     width, height, x, y, image = frame
-    header = json.dumps([width, height, x, y, events], separators=(",", ":")).encode()
+    metadata = [width, height, x, y, events]
+    if applied is not None:
+        metadata.append(applied)
+    header = json.dumps(metadata, separators=(",", ":")).encode()
+    # Small responses (especially the reconnect ticket and pongs) can sit
+    # behind an HTTP intermediary's read buffer indefinitely on an idle
+    # desktop. JSON whitespace keeps older clients compatible. Include the
+    # length prefix, metadata size and GCM tag in the 16 KiB wire budget.
+    if events or not image or seq == 0:
+        header = header.ljust(max(0, 16 * 1024 - len(image) - 22))
     if len(header) > 65535:
         raise ValueError("Too many pending events")
     data = struct.pack(">H", len(header)) + header + image
@@ -56,17 +65,32 @@ def video_packet(cipher, seq, frame, events):
     return struct.pack(">I", len(payload)) + payload
 
 
+def control_connection():
+    """Use the same configured HTTPS route for all reads on this lane."""
+    proxy = getproxies().get("https")
+    if not proxy or proxy_bypass("ppng.io"):
+        return HTTPSConnection("ppng.io", timeout=18)
+    route = urlsplit(proxy)
+    if route.scheme != "http" or route.username is not None or not route.hostname:
+        return None  # urllib handles authenticated and non-HTTP proxies.
+    conn = HTTPSConnection(route.hostname, route.port or 80, timeout=18)
+    conn.set_tunnel("ppng.io", 443)
+    return conn
+
+
 def get_batch(client, url, seq, cipher):
     req = Request(f"{url}-{seq}", headers={"Cache-Control": "no-store"})
     # Reuse one TLS connection per reader. On long routes a TCP and TLS
     # handshake per tap would delay every command behind the first two.
-    if url.startswith("https://ppng.io/") and not getproxies().get("https"):
+    if url.startswith("https://ppng.io/"):
         for attempt in range(2):
             if client.closed:
                 raise ConnectionAbortedError()
             reuse = client.connection is not None
             if not reuse:
-                client.connection = HTTPSConnection("ppng.io", timeout=18)
+                client.connection = control_connection()
+                if client.connection is None:
+                    break
             conn = client.connection
             try:
                 conn.request("GET", urlsplit(req.full_url).path, headers=req.headers)
@@ -132,13 +156,13 @@ async def run_relay(device, secret, *, viewer, connected, revoke):
         if screen.monitors:
             events.append(screen.display_info())
         screen.on("display", lambda: events.append(screen.display_info()))
-        sent = 0
+        sent = applied = 0
         ack = -1
         acknowledged_at = time.monotonic()
         pending = deque()
 
         async def controls():
-            nonlocal ack, acknowledged_at
+            nonlocal ack, acknowledged_at, applied
             seq = 1
             reads = deque()
 
@@ -170,7 +194,7 @@ async def run_relay(device, secret, *, viewer, connected, revoke):
                                 events.append(["resume", connected()])
                             if event[1] > ack:
                                 ack = event[1]
-                                acknowledged_at = time.monotonic()
+                                session.last = acknowledged_at = time.monotonic()
                                 while pending and pending[0][0] <= ack:
                                     pending.popleft()
                             continue
@@ -183,6 +207,7 @@ async def run_relay(device, secret, *, viewer, connected, revoke):
                             events.append(json.loads(response))
                         if len(events) > 128:
                             raise ValueError("Relay backpressure")
+                    applied = seq - 1
             finally:
                 for task in reads:
                     task.cancel()
@@ -193,7 +218,7 @@ async def run_relay(device, secret, *, viewer, connected, revoke):
             last = 0
             while True:
                 now = time.monotonic()
-                if not session.watchdog(now) or now - acknowledged_at > 15:
+                if not session.watchdog(now) or now - acknowledged_at > 20:
                     raise TimeoutError("Relay timeout")
                 # Never skip a delta rectangle. Pause capture before queueing
                 # more updates than the browser can consume.
@@ -207,7 +232,7 @@ async def run_relay(device, secret, *, viewer, connected, revoke):
                 frame = await screen.recv()
                 if not frame[-1] and not events and now - last < 1:
                     continue
-                packet = video_packet(v_key, sent, frame, events)
+                packet = video_packet(v_key, sent, frame, events, applied)
                 events.clear()
                 outgoing.put_nowait(packet)
                 pending.append((sent, len(packet)))

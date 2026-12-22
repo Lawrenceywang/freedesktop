@@ -215,6 +215,7 @@ function reconnect(s, reason) {
   if (index >= backoff.length || Date.now() >= until) return finish(s, failed)
   const next = {
     cancel: new AbortController(), resume: s.resume, attempt: index + 1, until,
+    retryRelay: !!s.relay || !!s.retryRelay,
     native: s.native, preferredDisplay: s.pendingDisplay ?? s.display ?? s.preferredDisplay,
     wantsControl: !!s.wantsControl && !document.hidden
   }
@@ -255,6 +256,9 @@ function start() {
   })
 }
 
+if (document.documentElement.dataset.signaling === 'public' && new URLSearchParams(location.search).get('relay') === '1') {
+  $('relayInfo').textContent = '本次直接使用 ppng.io 加密中继'
+}
 $('password').oninput = () => {
   if (!active && $('username').value.trim() && /^[0-9]{6}$/.test($('password').value)) $('join').requestSubmit()
 }

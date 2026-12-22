@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#10151e">
 <meta name="referrer" content="no-referrer">
-<title>freedesktop 0.2.1 · 远程桌面</title>
+<title>freedesktop 0.2.2 · 远程桌面</title>
 <style>* { box-sizing: border-box }
 :root {
   color-scheme: dark;
@@ -149,7 +149,7 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
 <main id="gate">
   <div class="brand"><svg><use href="#monitor"/></svg>freedesktop</div>
   <form id="join">
-    <h1>连接 Linux 桌面 <small>0.2.1</small></h1>
+    <h1>连接 Linux 桌面 <small>0.2.2</small></h1>
     <label for="username">用户名</label>
     <input id="username" required autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="32" enterkeyhint="next" placeholder="Linux 端的 ID" autofocus>
     <label for="password">密码</label>
@@ -430,6 +430,7 @@ async function runRelay(s, secret, receive) {
   let nextPost = 0, inFlight = 0, buffered = 0, lastDrawn = -1, lastAck = -1, ackTimer, ackDue = false
   const queue = []
   const uploads = new Set()
+  let applied = -1
   const channel = s.channel = {
     readyState: 'connecting',
     get bufferedAmount() { return buffered },
@@ -450,6 +451,32 @@ async function runRelay(s, secret, receive) {
     }
   }
 
+  async function deliver(index, body) {
+    // The host consumes each numbered endpoint once. Reuse the same sealed
+    // bytes on a transient transport error, never a new input sequence.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      check()
+      if (applied >= index) return
+      const transfer = new AbortController()
+      const cancel = () => transfer.abort()
+      signal.addEventListener('abort', cancel, { once: true })
+      const timeout = setTimeout(cancel, 4000)
+      try {
+        const receipt = await request(up.url + '-' + index, transfer.signal, body)
+        if (receipt.includes('Sent successfully')) return
+        throw Error('中继未能送达控制请求。')
+      } catch (error) {
+        check()
+        if (applied >= index) return
+        if (attempt === 2 || s.leaving) throw error
+        await new Promise(resolve => setTimeout(resolve, 300 * (attempt + 1)))
+      } finally {
+        clearTimeout(timeout)
+        signal.removeEventListener('abort', cancel)
+      }
+    }
+  }
+
   async function post(batch, size) {
     const index = nextPost++
     inFlight++
@@ -458,8 +485,7 @@ async function runRelay(s, secret, receive) {
       const sealed = await crypto.subtle.encrypt(up.params(index), up.key, plain)
       check()
       const body = btoa(String.fromCharCode(...new Uint8Array(sealed)))
-      const receipt = await request(up.url + '-' + index, signal, body)
-      if (!receipt.includes('Sent successfully')) throw Error('中继未能送达控制请求。')
+      await deliver(index, body)
     } catch (error) {
       fail(error)
       return
@@ -517,7 +543,7 @@ async function runRelay(s, secret, receive) {
       check()
       const size = new DataView(data).getUint16(0)
       if (size + 2 > data.byteLength) throw Error('中继画面信息不完整。')
-      const [w, h, x, y, events] = JSON.parse(text.decode(new Uint8Array(data, 2, size)))
+      const [w, h, x, y, events, confirmed] = JSON.parse(text.decode(new Uint8Array(data, 2, size)))
       if (![w, h, x, y].every(Number.isInteger) || w < 1 || h < 1 || w > 8192 || h > 8192 ||
           w * h > 16777216 || x < 0 || y < 0 || !Array.isArray(events) ||
           events.length + pending.length > 256 || !events.every(Array.isArray)) {
@@ -552,6 +578,11 @@ async function runRelay(s, secret, receive) {
       } else {
         if (initial) continue
         lastDrawn = index
+      }
+      s.lastRelayFrame = performance.now()
+      if (Number.isSafeInteger(confirmed) && confirmed > applied && confirmed < nextPost) {
+        applied = confirmed
+        s.relayReplyAt = s.lastRelayFrame
       }
       for (const event of pending) {
         check()
@@ -619,12 +650,29 @@ function offerWithLevel(sdp, level) {
   })
 }
 
+async function authenticate(s, username, password) {
+  // Only retry transport errors, with a fresh challenge. A bad PIN or a
+  // rejected ticket must surface immediately, without consuming more attempts.
+  for (let attempt = 0; ; attempt++) {
+    if (s.cancel.signal.aborted) throw new DOMException('已取消', 'AbortError')
+    try {
+      return await login(username, password, s.cancel.signal, s.resume)
+    } catch (error) {
+      if (!(error instanceof TypeError) || attempt >= 1 || s.cancel.signal.aborted) throw error
+      status('登录连接中断，正在重新联系主机…')
+      await new Promise(resolve => setTimeout(resolve, 1500))
+    }
+  }
+}
+
 async function connect(s, username, password) {
   const signal = s.cancel.signal
   if (!window.isSecureContext || !window.CompressionStream || !window.DecompressionStream) {
     throw Error('请用新版 Chrome、Edge 或 Safari 在 HTTPS 下打开。')
   }
-  const [id, level] = await Promise.all([login(username, password, signal, s.resume), decoderLevel()])
+  const relayOnly = document.documentElement.dataset.signaling === 'public' &&
+    (s.retryRelay || new URLSearchParams(location.search).get('relay') === '1')
+  const [id, level] = await Promise.all([authenticate(s, username, password), relayOnly ? null : decoderLevel()])
   const { hosted, room, hostKey } = id
   if (signal.aborted) return
   const viewer = markViewer(s)
@@ -644,7 +692,8 @@ async function connect(s, username, password) {
   let secret, pc, failure = 'WebRTC 连接失败。'
   function fallback() {
     if (signal.aborted || s.relay) return
-    if (s.opened || !secret) return reconnect(s, failure)
+    if (s.opened) return reconnect(s, 'WebRTC 已中断，请重新连接。')
+    if (!secret) return reconnect(s, failure)
     s.relay = true
     clearTimeout(s.deadline)
     if (pc) {
@@ -665,8 +714,7 @@ async function connect(s, username, password) {
   }
 
   const servers = [{ urls: 'stun:stun.cloudflare.com:3478' }, ...id.ice]
-  let offer
-  try {
+  async function makeOffer() {
     pc = s.pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle' })
     const tr = pc.addTransceiver('video', { direction: 'recvonly' })
     const codecs = window.RTCRtpReceiver?.getCapabilities?.('video')?.codecs
@@ -697,14 +745,18 @@ async function connect(s, username, password) {
     if (signal.aborted) return
     const sdp = pc.localDescription.sdp
     if (!sdp.includes('a=candidate:')) throw Error('未找到 WebRTC 网络地址。')
-    offer = offerWithLevel(sdp, level) + viewer + (hosted ? '' : 'a=x-fd-https:1\r\n')
-  } catch (error) {
-    if (signal.aborted) return
-    if (hosted) throw error
-    // Mobile browsers without WebRTC, ICE candidates or H.264 can request
-    // the same authenticated fallback directly, without a second login.
-    offer = { transport: 'https-v1', viewer }
+    return offerWithLevel(sdp.trimEnd(), level) + '\r\n' + viewer + (hosted ? '' : 'a=x-fd-https:1\r\n')
   }
+  let offer = { transport: 'https-v1', viewer }
+  if (!relayOnly) {
+    try {
+      offer = await makeOffer()
+    } catch (error) {
+      if (hosted) throw error
+      // Public hosts can relay even when no usable WebRTC offer is available.
+    }
+  }
+  if (signal.aborted) return
   status('正在等待 Linux 响应…')
   const result = await exchange(id, signal, offer)
   if (signal.aborted) return
@@ -1118,7 +1170,14 @@ function receiveHeartbeat(s, [kind, stamp, a, b, mode, sync]) {
   if (!s.opened || (kind !== 'pulse' && kind !== 'pong')) return
   const now = performance.now()
   const age = now - stamp
-  if (!Number.isFinite(stamp) || age > 3000 || age < -1) return
+  if (!Number.isFinite(stamp) || age < -1) return
+  // Late authenticated replies mean the path is alive, but must not
+  // authorize queued input or release a hold until a fresh reply arrives.
+  if (s.relay && kind === 'pong' && age < 18000 && stamp > (s.relayStamp ?? -1)) {
+    s.relayStamp = stamp
+    s.relayReplyAt = now
+  }
+  if (age > (s.relay ? 4000 : 3000)) return
   if (kind === 'pong') {
     s.rtt = Math.max(0, Math.round(age))
     s.cost = b
@@ -1141,11 +1200,15 @@ function receiveHeartbeat(s, [kind, stamp, a, b, mode, sync]) {
 }
 
 function visibility(s) {
-  send(s, ['visible', !document.hidden])
+  // Relay opens on its first decoded full image. Requesting it again
+  // immediately would queue a second full desktop ahead of the first pong.
+  const initialRelay = s.relay && !s.wasHidden && !document.hidden
+  if (!initialRelay) send(s, ['visible', !document.hidden])
+  s.wasHidden = document.hidden
   if (!document.hidden) {
     s.visibleSince = performance.now()
     s.previous = null
-    send(s, ['keyframe'])
+    if (!initialRelay) send(s, ['keyframe'])
     if (!s.relay) video.play().catch(() => {})
   }
   heartbeat(s)
@@ -1160,8 +1223,18 @@ function monitor(s) {
   if (now - s.lastTick > 4000) s.visibleSince = now
   s.lastTick = now
   const silence = now - Math.max(s.confirmed, s.visibleSince)
-  if (silence > 3000) holdInput(s)
-  if (silence > 12000) reconnect(s, '控制通道无响应。')
+  if (silence > (s.relay ? 4000 : 3000)) holdInput(s)
+  if (s.relay) {
+    // A complete screen update also flushes small control replies from
+    // buffering mobile networks, including when running with an older host.
+    if (now - (s.lastRelayFrame ?? s.opened) > 2500 && now - (s.recoveryFrame ?? 0) > 4000) {
+      s.recoveryFrame = now
+      send(s, ['keyframe'])
+    }
+    if (now - Math.max(s.relayReplyAt || 0, s.visibleSince) > 18000) {
+      reconnect(s, '中继控制回执超时，请检查手机网络后重新连接。')
+    }
+  } else if (silence > 12000) reconnect(s, '控制通道无响应。')
 }
 
 // A per-connection window marker, unrelated to the user's ID or credentials.
@@ -1411,6 +1484,7 @@ function reconnect(s, reason) {
   if (index >= backoff.length || Date.now() >= until) return finish(s, failed)
   const next = {
     cancel: new AbortController(), resume: s.resume, attempt: index + 1, until,
+    retryRelay: !!s.relay || !!s.retryRelay,
     native: s.native, preferredDisplay: s.pendingDisplay ?? s.display ?? s.preferredDisplay,
     wantsControl: !!s.wantsControl && !document.hidden
   }
@@ -1451,6 +1525,9 @@ function start() {
   })
 }
 
+if (document.documentElement.dataset.signaling === 'public' && new URLSearchParams(location.search).get('relay') === '1') {
+  $('relayInfo').textContent = '本次直接使用 ppng.io 加密中继'
+}
 $('password').oninput = () => {
   if (!active && $('username').value.trim() && /^[0-9]{6}$/.test($('password').value)) $('join').requestSubmit()
 }

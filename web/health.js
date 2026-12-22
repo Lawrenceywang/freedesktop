@@ -21,7 +21,14 @@ function receiveHeartbeat(s, [kind, stamp, a, b, mode, sync]) {
   if (!s.opened || (kind !== 'pulse' && kind !== 'pong')) return
   const now = performance.now()
   const age = now - stamp
-  if (!Number.isFinite(stamp) || age > 3000 || age < -1) return
+  if (!Number.isFinite(stamp) || age < -1) return
+  // Late authenticated replies mean the path is alive, but must not
+  // authorize queued input or release a hold until a fresh reply arrives.
+  if (s.relay && kind === 'pong' && age < 18000 && stamp > (s.relayStamp ?? -1)) {
+    s.relayStamp = stamp
+    s.relayReplyAt = now
+  }
+  if (age > (s.relay ? 4000 : 3000)) return
   if (kind === 'pong') {
     s.rtt = Math.max(0, Math.round(age))
     s.cost = b
@@ -44,11 +51,15 @@ function receiveHeartbeat(s, [kind, stamp, a, b, mode, sync]) {
 }
 
 function visibility(s) {
-  send(s, ['visible', !document.hidden])
+  // Relay opens on its first decoded full image. Requesting it again
+  // immediately would queue a second full desktop ahead of the first pong.
+  const initialRelay = s.relay && !s.wasHidden && !document.hidden
+  if (!initialRelay) send(s, ['visible', !document.hidden])
+  s.wasHidden = document.hidden
   if (!document.hidden) {
     s.visibleSince = performance.now()
     s.previous = null
-    send(s, ['keyframe'])
+    if (!initialRelay) send(s, ['keyframe'])
     if (!s.relay) video.play().catch(() => {})
   }
   heartbeat(s)
@@ -63,6 +74,16 @@ function monitor(s) {
   if (now - s.lastTick > 4000) s.visibleSince = now
   s.lastTick = now
   const silence = now - Math.max(s.confirmed, s.visibleSince)
-  if (silence > 3000) holdInput(s)
-  if (silence > 12000) reconnect(s, '控制通道无响应。')
+  if (silence > (s.relay ? 4000 : 3000)) holdInput(s)
+  if (s.relay) {
+    // A complete screen update also flushes small control replies from
+    // buffering mobile networks, including when running with an older host.
+    if (now - (s.lastRelayFrame ?? s.opened) > 2500 && now - (s.recoveryFrame ?? 0) > 4000) {
+      s.recoveryFrame = now
+      send(s, ['keyframe'])
+    }
+    if (now - Math.max(s.relayReplyAt || 0, s.visibleSince) > 18000) {
+      reconnect(s, '中继控制回执超时，请检查手机网络后重新连接。')
+    }
+  } else if (silence > 12000) reconnect(s, '控制通道无响应。')
 }

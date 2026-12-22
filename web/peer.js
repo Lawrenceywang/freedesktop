@@ -43,12 +43,29 @@ function offerWithLevel(sdp, level) {
   })
 }
 
+async function authenticate(s, username, password) {
+  // Only retry transport errors, with a fresh challenge. A bad PIN or a
+  // rejected ticket must surface immediately, without consuming more attempts.
+  for (let attempt = 0; ; attempt++) {
+    if (s.cancel.signal.aborted) throw new DOMException('已取消', 'AbortError')
+    try {
+      return await login(username, password, s.cancel.signal, s.resume)
+    } catch (error) {
+      if (!(error instanceof TypeError) || attempt >= 1 || s.cancel.signal.aborted) throw error
+      status('登录连接中断，正在重新联系主机…')
+      await new Promise(resolve => setTimeout(resolve, 1500))
+    }
+  }
+}
+
 async function connect(s, username, password) {
   const signal = s.cancel.signal
   if (!window.isSecureContext || !window.CompressionStream || !window.DecompressionStream) {
     throw Error('请用新版 Chrome、Edge 或 Safari 在 HTTPS 下打开。')
   }
-  const [id, level] = await Promise.all([login(username, password, signal, s.resume), decoderLevel()])
+  const relayOnly = document.documentElement.dataset.signaling === 'public' &&
+    (s.retryRelay || new URLSearchParams(location.search).get('relay') === '1')
+  const [id, level] = await Promise.all([authenticate(s, username, password), relayOnly ? null : decoderLevel()])
   const { hosted, room, hostKey } = id
   if (signal.aborted) return
   const viewer = markViewer(s)
@@ -68,7 +85,8 @@ async function connect(s, username, password) {
   let secret, pc, failure = 'WebRTC 连接失败。'
   function fallback() {
     if (signal.aborted || s.relay) return
-    if (s.opened || !secret) return reconnect(s, failure)
+    if (s.opened) return reconnect(s, 'WebRTC 已中断，请重新连接。')
+    if (!secret) return reconnect(s, failure)
     s.relay = true
     clearTimeout(s.deadline)
     if (pc) {
@@ -89,8 +107,7 @@ async function connect(s, username, password) {
   }
 
   const servers = [{ urls: 'stun:stun.cloudflare.com:3478' }, ...id.ice]
-  let offer
-  try {
+  async function makeOffer() {
     pc = s.pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle' })
     const tr = pc.addTransceiver('video', { direction: 'recvonly' })
     const codecs = window.RTCRtpReceiver?.getCapabilities?.('video')?.codecs
@@ -121,14 +138,18 @@ async function connect(s, username, password) {
     if (signal.aborted) return
     const sdp = pc.localDescription.sdp
     if (!sdp.includes('a=candidate:')) throw Error('未找到 WebRTC 网络地址。')
-    offer = offerWithLevel(sdp, level) + viewer + (hosted ? '' : 'a=x-fd-https:1\r\n')
-  } catch (error) {
-    if (signal.aborted) return
-    if (hosted) throw error
-    // Mobile browsers without WebRTC, ICE candidates or H.264 can request
-    // the same authenticated fallback directly, without a second login.
-    offer = { transport: 'https-v1', viewer }
+    return offerWithLevel(sdp.trimEnd(), level) + '\r\n' + viewer + (hosted ? '' : 'a=x-fd-https:1\r\n')
   }
+  let offer = { transport: 'https-v1', viewer }
+  if (!relayOnly) {
+    try {
+      offer = await makeOffer()
+    } catch (error) {
+      if (hosted) throw error
+      // Public hosts can relay even when no usable WebRTC offer is available.
+    }
+  }
+  if (signal.aborted) return
   status('正在等待 Linux 响应…')
   const result = await exchange(id, signal, offer)
   if (signal.aborted) return

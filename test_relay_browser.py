@@ -1,7 +1,8 @@
 """Loopback-only mobile test of the public signaling and encrypted relay paths.
 
 The default case drops the WebRTC answer. Pass --no-ice or --no-h264 to
-exercise a browser that cannot offer a usable video connection at all.
+simulate missing capabilities, --buffered to hold small downstream updates
+for 16 KiB, or --relay-only to test an explicit ?relay=1 connection.
 """
 
 import argparse
@@ -29,9 +30,10 @@ HEADERS = (
 
 
 class LoopbackPipe:
-    """Pair one GET with one POST in either order without buffering the stream."""
+    """Pair GET and POST in either order, optionally delaying small video chunks."""
 
-    def __init__(self, profile):
+    def __init__(self, profile, *, buffered=False):
+        self.buffered = buffered
         self.inbox = "/fd-remote2-" + room(profile.username, profile.password)
         self.messages = []
         self.receivers = defaultdict(asyncio.Queue)
@@ -102,21 +104,49 @@ class LoopbackPipe:
         assert "Chrome/" not in headers.get("user-agent", ""), "streaming browser POST"
         target.write(b"Transfer-Encoding: chunked\r\n\r\n")
         await target.drain()
+        pending = bytearray()
+        first_frame = True
+
+        async def emit(chunk):
+            target.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+            await target.drain()
+            if chunk:
+                self.chunks += 1
+
         while True:
             size = int((await reader.readuntil(b"\r\n")).split(b";")[0], 16)
             data = await reader.readexactly(size)
             assert await reader.readexactly(2) == b"\r\n"
-            target.write(f"{size:x}\r\n".encode() + data + b"\r\n")
-            await target.drain()
             if not size:
-                break
-            self.chunks += 1
+                await emit(b"")
+                return
+            if not self.buffered:
+                await emit(data)
+                continue
+            # HTTP chunk boundaries need not match encrypted frame boundaries.
+            pending.extend(data)
+            if first_frame:
+                if len(pending) < 4:
+                    continue
+                end = 4 + int.from_bytes(pending[:4], "big")
+                if len(pending) < end:
+                    continue
+                await emit(bytes(pending[:end]))
+                del pending[:end]
+                first_frame = False
+            if len(pending) >= 16 * 1024:
+                await emit(bytes(pending))
+                pending.clear()
 
 
 SIMULATE = r"""
     const Peer = window.RTCPeerConnection
+    window.peerCount = 0
     window.RTCPeerConnection = class extends Peer {
-      constructor(cfg) { super({...cfg, iceServers: []}) }
+      constructor(cfg) {
+        window.peerCount++
+        super({...cfg, iceServers: []})
+      }
       get localDescription() {
         const d = super.localDescription
         if (!d) return d
@@ -127,9 +157,12 @@ SIMULATE = r"""
                           (_, prefix) => prefix + '127.0.0.1')
         return {type: d.type, sdp}
       }
-      async setRemoteDescription() { window.answerDropped = true }
+      async setRemoteDescription(...args) {
+        if (scenario === 'relay-only') return super.setRemoteDescription(...args)
+        window.answerDropped = true
+      }
     }
-    if (scenario === 'no-h264') {
+    if (scenario === 'no-h264' || scenario === 'buffered') {
       const capabilities = RTCRtpReceiver.getCapabilities.bind(RTCRtpReceiver)
       RTCRtpReceiver.getCapabilities = kind => {
         const result = capabilities(kind)
@@ -141,11 +174,22 @@ SIMULATE = r"""
       Object.defineProperty(window, name, {value: undefined})
     }
     window.streamUpload = false
+    window.dropped = 0
     const fetchLocal = window.fetch.bind(window)
     window.fetch = (url, options) => {
       if (options?.body instanceof ReadableStream || options?.duplex === 'half') {
         window.streamUpload = true
         throw Error('Streaming browser uploads unavailable')
+      }
+      if (scenario === 'buffered' && options.method === 'POST' && url.includes('/fd3-')) {
+        if (url.endsWith('-1') && window.dropped === 0) {
+          window.dropped++
+          return Promise.reject(TypeError('request lost before delivery'))
+        }
+        if (url.endsWith('-2') && window.dropped === 1) {
+          window.dropped++
+          return fetchLocal(url, options).then(() => {throw TypeError('reply lost after delivery')})
+        }
       }
       return fetchLocal(url, options)
     }
@@ -179,9 +223,10 @@ async def viewer(browser, pipe, profile, device, scenario):
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     html = (Path(__file__).parent / "docs/index.html").read_text(encoding="utf8")
+    entry = pipe.base + ("?relay=1" if scenario == "relay-only" else "")
 
     async def local_only(route):
-        if route.request.url == pipe.base:
+        if route.request.url == entry:
             await route.fulfill(
                 content_type="text/html; charset=utf-8",
                 body=html.replace("https://ppng.io/", pipe.base),
@@ -195,7 +240,11 @@ async def viewer(browser, pipe, profile, device, scenario):
     try:
         await page.route("**/*", local_only)
         await page.add_init_script(f"const scenario = '{scenario}';\n" + SIMULATE)
-        await page.goto(pipe.base)
+        await page.goto(entry)
+        if scenario == "relay-only":
+            assert await page.evaluate("""typeof RTCPeerConnection === 'function' &&
+                RTCRtpReceiver.getCapabilities('video').codecs.some(
+                    c => c.mimeType.toLowerCase() === 'video/h264')""")
         await page.fill("#username", profile.username)
         await page.fill("#password", profile.password)
         canvas = page.locator("#relayScreen")
@@ -205,6 +254,20 @@ async def viewer(browser, pipe, profile, device, scenario):
             assert await page.evaluate("window.answerDropped === true")
             assert pipe.messages[:3] == ["H", "L", "O"], pipe.messages
         await expect_frame(page, 2)
+        if scenario == "buffered":
+            # The first picture alone cannot prove that small authenticated
+            # replies still arrive once the desktop has become static.
+            await page.evaluate("() => { window.idleSession = active }")
+            await page.wait_for_timeout(16000)
+            assert await page.evaluate("""active === window.idleSession &&
+                !!active?.resume?.ticket && Number.isFinite(active.rtt) &&
+                !active.holding && active.confirmed > active.opened""")
+            assert await page.evaluate("window.dropped === 2")
+            await expect(page.locator("#gate")).to_be_hidden()
+            await expect(canvas).to_be_visible()
+            await expect(page.locator("#rtt")).to_contain_text("ms")
+            assert pipe.messages == ["H", "L", "O"], pipe.messages
+            await canvas.tap()
         await page.tap('#display button[data-display="1"]')
         await expect_frame(page, 1)
         await canvas.tap()
@@ -222,11 +285,15 @@ async def viewer(browser, pipe, profile, device, scenario):
             for args in calls
             if args[0][0] == "mouse" and args[0][3] in ("down", "up")
         ]
-        assert clicks == [("down", 0), ("up", 0)], clicks
+        expected = [("down", 1280), ("up", 1280)] if scenario == "buffered" else []
+        assert clicks == expected + [("down", 0), ("up", 0)], clicks
         assert pipe.chunks >= 2 and not await page.evaluate("window.streamUpload")
         await page.tap("#bye")
         await expect(page.locator("#gate")).to_be_visible()
         assert await page.evaluate("active === null")
+        if scenario == "relay-only":
+            assert await page.evaluate("window.peerCount === 0")
+            assert pipe.messages == ["H", "L", "O"], pipe.messages
         assert not errors and not pipe.errors, (errors, pipe.errors)
         print("PASS", scenario, "public relay, mobile displays, tap, IME, disconnect")
     except Exception:
@@ -246,7 +313,10 @@ async def main(scenario):
         screen.grabber = DualDisplay()
         return screen
 
-    async with LoopbackPipe(profile) as pipe, async_playwright() as pw:
+    async with (
+        LoopbackPipe(profile, buffered=scenario == "buffered") as pipe,
+        async_playwright() as pw,
+    ):
         browser = await pw.chromium.launch(
             channel="chrome",
             headless=True,
@@ -264,13 +334,17 @@ async def main(scenario):
             patch("desktop.relay.RelayScreen", fake_factory),
             # The WebRTC attempt prepares its own grabber before ICE fails.
             patch("mss.MSS", side_effect=lambda **kwargs: DualDisplay()),
-            patch("desktop.peer.new_peer", lambda _: new_peer(stun=None)),
+            patch(
+                "desktop.peer.new_peer", side_effect=lambda _: new_peer(stun=None)
+            ) as peer_factory,
             patch("aioice.ice.get_host_addresses", return_value=["127.0.0.1"]),
             patch("urllib.request.getproxies", return_value={}),
         ):
             runner = asyncio.create_task(host.serve(device, profile, Settings()))
             try:
                 await viewer(browser, pipe, profile, device, scenario)
+                if scenario == "relay-only":
+                    peer_factory.assert_not_called()
             finally:
                 runner.cancel()
                 await asyncio.gather(runner, return_exceptions=True)
@@ -280,8 +354,9 @@ async def main(scenario):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     flags = parser.add_mutually_exclusive_group()
-    flags.add_argument("--no-ice", action="store_true")
-    flags.add_argument("--no-h264", action="store_true")
-    args = parser.parse_args()
-    scenario = "no-ice" if args.no_ice else "no-h264" if args.no_h264 else "timeout"
-    asyncio.run(main(scenario))
+    for option in ("no-ice", "no-h264", "buffered", "relay-only"):
+        flags.add_argument(
+            "--" + option, dest="scenario", action="store_const", const=option
+        )
+    parser.set_defaults(scenario="timeout")
+    asyncio.run(main(parser.parse_args().scenario))

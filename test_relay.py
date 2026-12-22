@@ -58,7 +58,44 @@ class PacketTest(unittest.TestCase):
         with self.assertRaises(InvalidTag):
             self.cipher.decrypt((9).to_bytes(12, "big"), wire[4:], b"fd3/video")
         with self.assertRaises(InvalidTag):
-            relay.decode_batch(self.cipher, seq, base64.b64encode(wire[4:]))
+            self.cipher.decrypt(nonce, wire[4:], b"fd3/control")
+        # A video packet with a padded heartbeat exceeds the control size cap.
+        # A small image-only patch gets through that cap but must fail its tag.
+        small = relay.video_packet(self.cipher, seq + 1, frame, [])
+        with self.assertRaises(InvalidTag):
+            relay.decode_batch(self.cipher, seq + 1, base64.b64encode(small[4:]))
+
+    def test_heartbeat_flush_and_control_receipt(self):
+        frame = (1280, 720, 0, 0, b"")
+        wire = relay.video_packet(self.cipher, 8, frame, [["pong", 100]], 4)
+        self.assertEqual(len(wire), 16 * 1024)
+        data = self.cipher.decrypt((8).to_bytes(12, "big"), wire[4:], b"fd3/video")
+        size = struct.unpack(">H", data[:2])[0]
+        self.assertEqual(
+            json.loads(data[2 : size + 2]), [1280, 720, 0, 0, [["pong", 100]], 4]
+        )
+        self.assertEqual(data[size + 2 :], b"")
+
+    def test_https_route_reuses_local_proxy(self):
+        with (
+            patch.object(relay, "HTTPSConnection") as connect,
+            patch.object(relay, "proxy_bypass", return_value=False),
+            patch.object(
+                relay, "getproxies", return_value={"https": "http://127.0.0.1:7897"}
+            ),
+        ):
+            client = relay.control_connection()
+            connect.assert_called_once_with("127.0.0.1", 7897, timeout=18)
+            client.set_tunnel.assert_called_once_with("ppng.io", 443)
+        with (
+            patch.object(relay, "proxy_bypass", return_value=False),
+            patch.object(
+                relay,
+                "getproxies",
+                return_value={"https": "http://user:pass@localhost:8080"},
+            ),
+        ):
+            self.assertIsNone(relay.control_connection())
 
     def test_packet_limits(self):
         valid = [["ping", 7]] * 32
