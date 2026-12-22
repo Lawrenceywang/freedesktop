@@ -90,6 +90,25 @@ def install_launcher(program, app, home):
     print("应用菜单已添加「freedesktop 快连」。以后点它即可启动。", flush=True)
 
 
+def interpreter(app, system):
+    """An optional per-app interpreter lets desktop routers match this program only."""
+    local = app / "freedesktop-linux"
+    if not local.exists() or local.is_symlink() or not local.is_file():
+        return system
+    if local.stat().st_uid != os.getuid() or local.stat().st_mode & 0o022:
+        return system
+    # Never launch an unrelated executable. After OS upgrades, use the system
+    # interpreter until the user refreshes their dedicated copy.
+    if not os.access(local, os.X_OK) or local.stat().st_size != system.stat().st_size:
+        return system
+    if (
+        hashlib.sha256(local.read_bytes()).digest()
+        != hashlib.sha256(system.read_bytes()).digest()
+    ):
+        return system
+    return local
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="freedesktop 快连 · 共享当前 Ubuntu 桌面"
@@ -106,8 +125,6 @@ def main():
     system = Path("/usr/bin/python3.10")
     if not system.is_file():
         sys.exit("需要 Ubuntu 22.04 自带的 Python 3.10。")
-    if not sys.flags.isolated or Path(sys.executable).resolve() != system.resolve():
-        os.execv(str(system), [str(system), "-I", "-u", str(program), *sys.argv[1:]])
     if os.geteuid() == 0:
         sys.exit("请以桌面用户运行，无需 sudo。")
     if not os.getenv("DISPLAY") or os.getenv("XDG_SESSION_TYPE", "x11") != "x11":
@@ -116,6 +133,11 @@ def main():
     app = home / ".local/share/freedesktop-quick"
     if app.is_symlink():
         sys.exit("安装目录不能是链接。")
+    executable = interpreter(app, system)
+    if not sys.flags.isolated or Path(sys.executable).resolve() != executable.resolve():
+        os.execv(
+            str(executable), [str(executable), "-I", "-u", str(program), *sys.argv[1:]]
+        )
     app.mkdir(mode=0o700, parents=True, exist_ok=True)
     app.chmod(0o700)
     sys.path[:0] = [str(program), str(runtime(app, program.parent))]

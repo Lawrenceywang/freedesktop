@@ -37,6 +37,20 @@ function describeRoute(stats) {
 async function measure(s) {
   const now = performance.now()
   if (document.hidden) return
+  if (s.relay) {
+    const elapsed = now - (s.sampleTime ?? s.opened)
+    const fps = Math.round(1000 * (s.relayFrames - (s.sampleFrames || 0)) / Math.max(1, elapsed))
+    if (elapsed > 500) {
+      s.sampleTime = now
+      s.sampleFrames = s.relayFrames
+      $('summary').textContent = '往返 ' + ms(s.rtt) + ' · ' + (fps ? fps + ' fps' : '静态画面')
+      $('loss').textContent = fps + ' fps / —'
+    }
+    $('rtt').textContent = ms(s.rtt)
+    $('encode').textContent = (s.encoder || '') + ' ' + ms(s.cost)
+    $('pixels').textContent = $('relayScreen').width + ' × ' + $('relayScreen').height
+    return
+  }
   if (video.readyState < 2 && now - s.visibleSince > 12000) return reconnect(s, '未收到视频，请检查 Xorg 和编码器。')
   if (s.measuring) return
   s.measuring = true

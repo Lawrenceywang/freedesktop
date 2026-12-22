@@ -45,6 +45,15 @@ def unseal(key, direction, wire):
         raise ValueError("Expired message")
     sdp = doc["data"]
     if (
+        direction == "offer"
+        and isinstance(sdp, dict)
+        and set(sdp) == {"transport", "viewer"}
+        and sdp["transport"] == "https-v1"
+        and isinstance(sdp["viewer"], str)
+        and re.fullmatch(r"(?:a=x-fd-viewer:[0-9a-f]{16}\r\n)?", sdp["viewer"])
+    ):
+        return doc["sid"], sdp
+    if (
         not isinstance(sdp, str)
         or "a=candidate:" not in sdp
         or "a=fingerprint:" not in sdp

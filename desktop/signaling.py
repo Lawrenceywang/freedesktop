@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from .envelope import room
 
-PAGES = "https://lawrenceywang.github.io/freedesktop/"
+PAGES = "https://lawrenceywang.github.io/freedesktop/?v=0.2.1"
 PIPE = "https://ppng.io/"
 CONFIG = Path.home() / ".config/freedesktop/config.json"
 
@@ -68,14 +68,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-class Signaling(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
+class HttpClient(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
     """Use urllib proxy handling, keeping the pending socket interruptible."""
 
-    def __init__(self, settings, profile):
-        self.settings = settings
-        self.room = room(profile.username, None if settings.site else profile.password)
+    def __init__(self):
         super().__init__()
-        self.connection = None
+        self.connection = self.response_socket = None
         self.closed = False
         self.http = urllib.request.build_opener(NoRedirect, self)
 
@@ -86,16 +84,33 @@ class Signaling(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
             self.connection = http_class(*args, **options)
             return self.connection
 
-        return super().do_open(create, request, **kwargs)
+        response = super().do_open(create, request, **kwargs)
+        # urllib detaches HTTPConnection.sock once the headers have arrived.
+        # A blocked body read still needs to be interruptible on Pause.
+        raw = getattr(getattr(response, "fp", None), "raw", None)
+        self.response_socket = getattr(raw, "_sock", None)
+        if self.closed:
+            self.close()
+            response.close()
+            raise ConnectionAbortedError()
+        return response
 
     def close(self):
         self.closed = True
-        sock = getattr(self.connection, "sock", None)
-        if sock:
+        for sock in (getattr(self.connection, "sock", None), self.response_socket):
+            if sock is None:
+                continue
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
+
+
+class Signaling(HttpClient):
+    def __init__(self, settings, profile):
+        super().__init__()
+        self.settings = settings
+        self.room = room(profile.username, None if settings.site else profile.password)
 
     def request(self, path, data=None):
         headers = {"Cache-Control": "no-store", "Content-Type": "text/plain"}

@@ -11,6 +11,8 @@ HOST = (
     "desktop/envelope.py",
     "desktop/signaling.py",
     "desktop/peer.py",
+    "desktop/relay.py",
+    "desktop/relay_video.py",
     "desktop/video.py",
     "desktop/viewer.py",
     "desktop/window.py",
@@ -19,6 +21,7 @@ HOST = (
 )
 WEB = (
     "signal.js",
+    "relay.js",
     "peer.js",
     "input.js",
     "stats.js",

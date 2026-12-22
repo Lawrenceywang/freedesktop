@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,6 +63,9 @@ def launch_installed(program, waiting):
                     continue
                 assert waiting.wait(4), "no automatic registration with local broker"
                 assert "libavcodec" not in check_cpu(child.pid)
+                dedicated = program.parent / "freedesktop-linux"
+                if dedicated.exists():
+                    assert Path(f"/proc/{child.pid}/exe").resolve() == dedicated
                 w.send_event(
                     protocol.event.ClientMessage(
                         window=w,
@@ -181,7 +185,11 @@ def exercise(program):
                 raise errors[0]
             assert (home / APP / NAME).read_bytes() == program.read_bytes()
             check_cpu()
-            for _ in range(3):
+            for iteration in range(3):
+                if iteration == 2:
+                    dedicated = home / APP / "freedesktop-linux"
+                    shutil.copyfile("/usr/bin/python3.10", dedicated)
+                    dedicated.chmod(0o700)
                 launch_installed(home / APP / NAME, server.waiting)
         finally:
             server.shutdown()

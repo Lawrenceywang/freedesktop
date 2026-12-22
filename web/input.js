@@ -2,6 +2,7 @@
 // move in a drag is dropped. A sequence number fences off pre-release moves.
 function bindInput(s) {
   const signal = s.cancel.signal
+  const surface = s.relay ? $('relayScreen') : video
   const on = (element, name, handler) => element.addEventListener(name, handler, { signal })
   const fingers = new Map()
   const modifiers = [...document.querySelectorAll('[data-mod]')]
@@ -11,7 +12,7 @@ function bindInput(s) {
   let start = null, lastMove = 0, scroll = 0
 
   function point(event, action, button = 0, reliable = false) {
-    const rect = video.getBoundingClientRect()
+    const rect = surface.getBoundingClientRect()
     if (!rect.width || !rect.height) return
     const x = (event.clientX - rect.left) / rect.width
     const y = (event.clientY - rect.top) / rect.height
@@ -55,27 +56,27 @@ function bindInput(s) {
       return false
     }
     if (!enabled) note('请先恢复控制')
-    else if (video.paused) video.play().catch(() => note('浏览器未允许播放'))
-    return enabled && video.readyState >= 2 && !video.paused
+    else if (!s.relay && video.paused) video.play().catch(() => note('浏览器未允许播放'))
+    return enabled && (s.relay || (video.readyState >= 2 && !video.paused))
   }
   function tap(key) {
     send(s, ['key', key, true])
     send(s, ['key', key, false])
   }
 
-  on(video, 'contextmenu', e => e.preventDefault())
-  on(video, 'pointerdown', e => {
+  on(surface, 'contextmenu', e => e.preventDefault())
+  on(surface, 'pointerdown', e => {
     e.preventDefault()
     if (s.panning) {
       if (!panStart) {
-        video.setPointerCapture(e.pointerId)
+        surface.setPointerCapture(e.pointerId)
         panStart = { id: e.pointerId, x: viewport.scrollLeft + e.clientX, y: viewport.scrollTop + e.clientY }
       }
       return
     }
     if (!ready() || e.button > 2) return
     document.activeElement?.blur()
-    video.setPointerCapture(e.pointerId)
+    surface.setPointerCapture(e.pointerId)
     fingers.set(e.pointerId, e)
     if (fingers.size > 1) {
       if (dragging) send(s, ['release', ++seq])
@@ -92,9 +93,9 @@ function bindInput(s) {
       point(e, 'down', start.button)
     }
   })
-  on(video, 'pointermove', e => {
+  on(surface, 'pointermove', e => {
     if (panStart?.id === e.pointerId) viewport.scrollTo(panStart.x - e.clientX, panStart.y - e.clientY)
-    if (s.panning || s.pendingDisplay != null || !enabled || video.readyState < 2) return
+    if (s.panning || s.pendingDisplay != null || !enabled || (!s.relay && video.readyState < 2)) return
     const prev = fingers.get(e.pointerId)
     if (!prev) {
       if (e.pointerType === 'mouse' && !fingers.size) point(e, 'move')
@@ -118,7 +119,7 @@ function bindInput(s) {
     }
     point(e, 'move')
   })
-  on(video, 'pointerup', e => {
+  on(surface, 'pointerup', e => {
     if (panStart?.id === e.pointerId) panStart = null
     if (!fingers.delete(e.pointerId) || !start) return
     if (!scrolling) {
@@ -132,12 +133,12 @@ function bindInput(s) {
     }
   })
   for (const event of ['lostpointercapture', 'pointercancel']) {
-    on(video, event, e => {
+    on(surface, event, e => {
       if (panStart?.id === e.pointerId) panStart = null
       if (fingers.has(e.pointerId)) release()
     })
   }
-  on(video, 'wheel', e => {
+  on(surface, 'wheel', e => {
     if (s.panning || !ready()) return
     e.preventDefault()
     point(e, 'move', 0, true)
@@ -145,7 +146,7 @@ function bindInput(s) {
   })
 
   function key(e) {
-    if (s.panning || s.pendingDisplay != null || !enabled || video.readyState < 2 || e.isComposing || e.key === 'F11') return
+    if (s.panning || s.pendingDisplay != null || !enabled || (!s.relay && video.readyState < 2) || e.isComposing || e.key === 'F11') return
     if (e.target.matches?.('input,select,textarea') ||
         (e.target.matches?.('button') && ['Enter', 'Space'].includes(e.code))) return
     e.preventDefault()

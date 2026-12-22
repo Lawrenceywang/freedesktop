@@ -2,6 +2,9 @@
 
 import argparse
 import asyncio
+import base64
+import os
+from http.client import HTTPException
 from pathlib import Path
 import sys
 from urllib.error import HTTPError, URLError
@@ -30,29 +33,15 @@ async def serve(device, profile, settings, status=print):
                         status("尝试过于频繁，已暂停登录")
                         await asyncio.sleep(1)
                     continue
-                # No video stack is needed to launch GTK or wait for a login.
-                from desktop.peer import share
-
-                key, sdp = accepted
+                key, request = accepted
 
                 async def respond(answer):
                     wire = "S" + seal(key, "answer", sid, answer)
                     await asyncio.to_thread(signal.answer, offer, sid, wire)
 
-                def connected():
-                    status("已连接 · 对方可控制桌面")
-                    return login.issue_ticket()
-
-                status("正在建立连接")
                 try:
-                    await share(
-                        device,
-                        sdp,
-                        offer.ice,
-                        respond,
-                        direct=settings.direct,
-                        connected=connected,
-                        revoke=login.revoke,
+                    await connect_viewer(
+                        device, settings, request, offer.ice, respond, login, status
                     )
                 finally:
                     login.disconnected()
@@ -64,7 +53,7 @@ async def serve(device, profile, settings, status=print):
                 else:
                     status(f"服务返回 HTTP {exc.code}，正在重试")
                 await asyncio.sleep(3)
-            except (URLError, OSError):
+            except (HTTPException, URLError, OSError):
                 status("网络连接中断，正在重试")
                 await asyncio.sleep(2)
             except (InvalidTag, ValueError, KeyError, TypeError):
@@ -72,6 +61,65 @@ async def serve(device, profile, settings, status=print):
                 await asyncio.sleep(0.5)
     finally:
         signal.close()
+
+
+async def connect_viewer(device, settings, request, ice, respond, login, status):
+    """Negotiate one transport. Never relay traffic for a private site or --direct."""
+    from desktop.peer import share
+
+    relay_only = isinstance(request, dict)
+    allow = (
+        not settings.direct
+        and not settings.site
+        and (relay_only or "a=x-fd-https:1" in request.splitlines())
+    )
+    secret = os.urandom(64) if allow else None
+    if relay_only and not allow:
+        await respond({"error": "direct-only"})
+        return
+
+    async def reply(sdp):
+        if secret is None:
+            # Preserve the v0.2.0 reply for older controllers and dedicated sites.
+            await respond(sdp)
+        else:
+            await respond({"sdp": sdp, "relay": base64.b64encode(secret).decode()})
+
+    def connected():
+        status("已连接 · 对方可控制桌面")
+        return login.issue_ticket()
+
+    if relay_only:
+        await reply(None)
+    else:
+        status("正在建立连接")
+        used = await share(
+            device,
+            request,
+            ice,
+            reply,
+            direct=settings.direct,
+            connect_timeout=8 if allow else 18,
+            connected=connected,
+            revoke=login.revoke,
+        )
+        if used or not allow:
+            return
+
+    from desktop.relay import run_relay
+
+    def relayed():
+        status("已连接 · 加密中继 ppng.io · 对方可控制桌面")
+        return login.issue_ticket()
+
+    status("正在连接加密中继 ppng.io")
+    await run_relay(
+        device,
+        secret,
+        viewer=request["viewer"] if relay_only else request,
+        connected=relayed,
+        revoke=login.revoke,
+    )
 
 
 def run_host(settings):

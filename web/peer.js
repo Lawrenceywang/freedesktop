@@ -45,46 +45,15 @@ function offerWithLevel(sdp, level) {
 
 async function connect(s, username, password) {
   const signal = s.cancel.signal
-  let failure = 'WebRTC 连接失败，请重试。'
-  if (!window.isSecureContext || !window.RTCPeerConnection || !window.CompressionStream || !window.DecompressionStream) {
+  if (!window.isSecureContext || !window.CompressionStream || !window.DecompressionStream) {
     throw Error('请用新版 Chrome、Edge 或 Safari 在 HTTPS 下打开。')
   }
   const [id, level] = await Promise.all([login(username, password, signal, s.resume), decoderLevel()])
   const { hosted, room, hostKey } = id
-  const servers = [{ urls: 'stun:stun.cloudflare.com:3478' }, ...id.ice]
   if (signal.aborted) return
   const viewer = markViewer(s)
-  const pc = s.pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle' })
-  const tr = pc.addTransceiver('video', { direction: 'recvonly' })
-  const codecs = RTCRtpReceiver.getCapabilities?.('video')?.codecs
-  if (codecs && tr.setCodecPreferences) {
-    const h264 = codecs.filter(c => c.mimeType.toLowerCase() === 'video/h264' && /packetization-mode=1/.test(c.sdpFmtpLine))
-    if (!h264.length) throw Error('当前浏览器未启用 H.264 视频。')
-    tr.setCodecPreferences([...h264, ...codecs.filter(c => c.mimeType.toLowerCase() === 'video/rtx')])
-  }
-  pc.ontrack = event => {
+  function receive(data) {
     if (signal.aborted) return
-    for (const property of ['jitterBufferTarget', 'playoutDelayHint']) {
-      if (property in event.receiver) {
-        try { event.receiver[property] = 0 } catch {}
-      }
-    }
-    video.srcObject = new MediaStream([event.track])
-    video.play().catch(() => { if (!signal.aborted) note('点按画面播放') })
-  }
-  pc.onconnectionstatechange = () => {
-    if (signal.aborted) return
-    if (pc.connectionState === 'failed') reconnect(s, failure)
-    if (s.opened && pc.connectionState === 'disconnected') holdInput(s)
-    if (s.opened && pc.connectionState === 'connected') heartbeat(s)
-  }
-  const channel = s.channel = pc.createDataChannel('controls')
-  s.motion = pc.createDataChannel('motion', { ordered: false, maxRetransmits: 0 })
-  channel.onopen = () => opened(s)
-  channel.onclose = () => reconnect(s, '对端已断开。')
-  channel.onmessage = s.motion.onmessage = event => {
-    if (signal.aborted) return
-    const data = JSON.parse(event.data)
     if (data[0] === 'resume') {
       s.resume = { hosted, room, hostKey, ticket: data[1] }
     } else if (data[0] === 'displays') {
@@ -96,20 +65,94 @@ async function connect(s, username, password) {
     }
   }
 
-  status(servers.length > 1 ? '正在探测直连和 TURN 线路…' : '正在探测直连线路…')
-  await pc.setLocalDescription(await pc.createOffer())
-  await gather(pc, signal, servers.length > 1 ? 5500 : 3000)
-  if (signal.aborted) return
-  const offer = offerWithLevel(pc.localDescription.sdp, level) + viewer
-  if (!offer.includes('a=candidate:')) throw Error('未找到可用网络地址，请检查 WebRTC 设置。')
+  let secret, pc, failure = 'WebRTC 连接失败。'
+  function fallback() {
+    if (signal.aborted || s.relay) return
+    if (s.opened || !secret) return reconnect(s, failure)
+    s.relay = true
+    clearTimeout(s.deadline)
+    if (pc) {
+      pc.ontrack = pc.onconnectionstatechange = null
+      if (s.channel) s.channel.onclose = s.channel.onopen = s.channel.onmessage = null
+      if (s.motion) s.motion.onmessage = null
+      pc.close()
+      s.pc = null
+      video.srcObject = null
+    }
+    s.motion = { readyState: 'closed' }
+    status('正在切换到加密中继 ppng.io，延迟可能较高…')
+    s.deadline = setTimeout(() => reconnect(s, '中继超时，请检查两端到 ppng.io 的连接。'), 25000)
+    runRelay(s, secret, receive).catch(error => {
+      if (!signal.aborted) reconnect(s, error instanceof TypeError ?
+        '中继连接中断，请检查两端到 ppng.io 的连接。' : error.message)
+    })
+  }
+
+  const servers = [{ urls: 'stun:stun.cloudflare.com:3478' }, ...id.ice]
+  let offer
+  try {
+    pc = s.pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle' })
+    const tr = pc.addTransceiver('video', { direction: 'recvonly' })
+    const codecs = window.RTCRtpReceiver?.getCapabilities?.('video')?.codecs
+    if (codecs && tr.setCodecPreferences) {
+      const h264 = codecs.filter(c => c.mimeType.toLowerCase() === 'video/h264' && /packetization-mode=1/.test(c.sdpFmtpLine))
+      if (!h264.length) throw Error('当前浏览器未启用 H.264 视频。')
+      tr.setCodecPreferences([...h264, ...codecs.filter(c => c.mimeType.toLowerCase() === 'video/rtx')])
+    }
+    pc.ontrack = event => {
+      if (signal.aborted || s.relay) return
+      for (const property of ['jitterBufferTarget', 'playoutDelayHint']) {
+        if (property in event.receiver) {
+          try { event.receiver[property] = 0 } catch {}
+        }
+      }
+      video.srcObject = new MediaStream([event.track])
+      video.play().catch(() => { if (!signal.aborted && !s.relay) note('点按画面播放') })
+    }
+    const channel = s.channel = pc.createDataChannel('controls')
+    s.motion = pc.createDataChannel('motion', { ordered: false, maxRetransmits: 0 })
+    channel.onopen = () => { if (!s.relay) opened(s) }
+    channel.onmessage = s.motion.onmessage = event => {
+      if (!s.relay) receive(JSON.parse(event.data))
+    }
+    status(servers.length > 1 ? '正在探测直连和 TURN 线路…' : '正在探测直连线路…')
+    await pc.setLocalDescription(await pc.createOffer())
+    await gather(pc, signal, servers.length > 1 ? 5500 : 3500)
+    if (signal.aborted) return
+    const sdp = pc.localDescription.sdp
+    if (!sdp.includes('a=candidate:')) throw Error('未找到 WebRTC 网络地址。')
+    offer = offerWithLevel(sdp, level) + viewer + (hosted ? '' : 'a=x-fd-https:1\r\n')
+  } catch (error) {
+    if (signal.aborted) return
+    if (hosted) throw error
+    // Mobile browsers without WebRTC, ICE candidates or H.264 can request
+    // the same authenticated fallback directly, without a second login.
+    offer = { transport: 'https-v1', viewer }
+  }
   status('正在等待 Linux 响应…')
-  const answer = await exchange(id, signal, offer)
+  const result = await exchange(id, signal, offer)
   if (signal.aborted) return
+  if (result?.error === 'direct-only') throw Error('Linux 已限制为仅直连，当前浏览器无法建立 WebRTC。')
+  if (!hosted && result?.relay) secret = binary(result.relay)
+  const answer = typeof result === 'string' ? result : result.sdp
+  if (!answer) return fallback()
   const relay = / typ relay /.test(offer + answer)
   failure = relay ? 'WebRTC 连接失败，请检查 TURN 端口和网络。' :
-    '直连失败。跨运营商或受限网络请在 Linux 端配置带 TURN 的公网服务。'
+    hosted ? '直连失败，专用站点未返回可用的 TURN 地址。' :
+    '直连失败，请更新 Linux 快连到 0.2.1 并确认未使用 --direct。'
   status(relay ? '正在选择 WebRTC 线路…' : '正在建立 WebRTC 直连…')
   clearTimeout(s.deadline)
-  s.deadline = setTimeout(() => reconnect(s, failure), 16000)
-  await pc.setRemoteDescription({ type: 'answer', sdp: answer })
+  s.deadline = setTimeout(fallback, secret ? 6500 : 16000)
+  pc.onconnectionstatechange = () => {
+    if (signal.aborted || s.relay) return
+    if (pc.connectionState === 'failed') fallback()
+    if (s.opened && pc.connectionState === 'disconnected') holdInput(s)
+    if (s.opened && pc.connectionState === 'connected') heartbeat(s)
+  }
+  s.channel.onclose = () => s.opened ? reconnect(s, '对端已断开。') : fallback()
+  try { await pc.setRemoteDescription({ type: 'answer', sdp: answer }) }
+  catch (error) {
+    if (!secret) throw error
+    fallback()
+  }
 }

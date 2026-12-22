@@ -49,7 +49,7 @@ function visibility(s) {
     s.visibleSince = performance.now()
     s.previous = null
     send(s, ['keyframe'])
-    video.play().catch(() => {})
+    if (!s.relay) video.play().catch(() => {})
   }
   heartbeat(s)
 }

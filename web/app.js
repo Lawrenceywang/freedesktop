@@ -15,11 +15,14 @@ function note(message) {
 }
 
 function fit() {
-  if (!video.videoWidth || !video.videoHeight) return
+  const surface = active?.relay ? $('relayScreen') : video
+  const width = active?.relay ? surface.width : video.videoWidth
+  const height = active?.relay ? surface.height : video.videoHeight
+  if (!width || !height) return
   const scale = active?.native ? 1 :
-    Math.min($('stage').clientWidth / video.videoWidth, $('stage').clientHeight / video.videoHeight)
-  video.style.width = Math.floor(video.videoWidth * scale) + 'px'
-  video.style.height = Math.floor(video.videoHeight * scale) + 'px'
+    Math.min($('stage').clientWidth / width, $('stage').clientHeight / height)
+  surface.style.width = Math.floor(width * scale) + 'px'
+  surface.style.height = Math.floor(height * scale) + 'px'
 }
 new ResizeObserver(fit).observe($('stage'))
 video.onresize = fit
@@ -115,7 +118,7 @@ function displays(s, monitors, current) {
 }
 
 function send(s, data, motion = false) {
-  if (!s || active !== s) return
+  if (!s || active !== s || s.leaving) return
   const ch = motion && s.motion?.readyState === 'open' ? s.motion : s.channel
   if (ch?.readyState !== 'open' || (motion && ch.bufferedAmount > 1200)) return
   if (ch.bufferedAmount > 65536) return reconnect(s, '控制通道已阻塞。')
@@ -130,16 +133,22 @@ function opened(s) {
   $('toggle').disabled = false
   $('gate').hidden = true
   $('room').hidden = false
-  $('route').textContent = 'WebRTC'
+  video.hidden = !!s.relay
+  $('relayScreen').hidden = !s.relay
+  $('room').classList.toggle('relay', !!s.relay)
+  $('route').textContent = s.relay ? '加密中继' : 'WebRTC'
   $('summary').textContent = '连接详情'
   for (const el of document.querySelectorAll('dd')) el.textContent = '—'
-  $('path').textContent = 'WebRTC'
-  $('result').textContent = '测量控制消息发出到视频标记显示的时间。左上角会短暂闪烁，不含应用处理时间。'
+  $('path').textContent = s.relay ? 'HTTPS · ppng.io' : 'WebRTC'
+  $('probe').hidden = !!s.relay
+  $('result').textContent = s.relay ? '直连不可用，正在使用加密中继。静止时仅传送变化区域，操作延迟可能较高。' :
+    '测量控制消息发出到视频标记显示的时间。左上角会短暂闪烁，不含应用处理时间。'
   $('result').classList.remove('over')
   setNative(s, !!s.native)
   bindInput(s)
   selectMode(s, $('mode').value)
-  if (s.attempt) note(s.wantsControl ? '已重新连接' : '已重新连接 · 控制已暂停')
+  if (s.relay) note('已切换到加密中继 · 延迟可能较高')
+  else if (s.attempt) note(s.wantsControl ? '已重新连接' : '已重新连接 · 控制已暂停')
   else note(navigator.maxTouchPoints ? '点按左键 · 长按右键 · 双指滚动' : '已连接 · 可操作')
   visibility(s)
   s.watch = setInterval(() => monitor(s), 1000)
@@ -169,6 +178,12 @@ function retire(s, logout) {
   s.cancel.abort()
   s.pc?.close()
   video.srcObject = null
+  if (s.relay) {
+    $('relayScreen').hidden = true
+    $('relayScreen').width = 0
+    video.hidden = false
+    $('room').classList.remove('relay')
+  }
   $('display').hidden = true
   $('display').replaceChildren()
   $('display').removeAttribute('aria-busy')
@@ -191,6 +206,7 @@ const backoff = [500, 1800, 4000, 8000, 10000]
 
 function reconnect(s, reason) {
   if (active !== s || s.closing) return
+  if (s.leaving) return finish(s, '已断开连接。', false)
   if (!s.resume) return finish(s, reason)
   const stable = s.opened && performance.now() - s.opened >= 30000
   const index = stable ? 0 : s.attempt || 0
@@ -215,7 +231,7 @@ function reconnect(s, reason) {
       next.retry = setTimeout(retry, 1000)
       return
     }
-    next.deadline = setTimeout(() => reconnect(next, failed), 20000)
+    next.deadline = setTimeout(() => reconnect(next, failed), 35000)
     connect(next).catch(error => {
       if (error instanceof LoginExpired) finish(next, error.message)
       else reconnect(next, failed)
@@ -244,7 +260,16 @@ $('password').oninput = () => {
 }
 $('join').onsubmit = event => { event.preventDefault(); start() }
 $('cancel').onclick = () => finish(active, '已取消。', false)
-$('bye').onclick = () => finish(active, '已断开连接。', false)
+$('bye').onclick = async () => {
+  const s = active
+  if (!s || s.leaving) return
+  if (s.relay && s.closeRelay) {
+    s.leaving = true
+    note('正在断开…')
+    await Promise.race([s.closeRelay(), new Promise(resolve => setTimeout(resolve, 2000))])
+  }
+  finish(s, '已断开连接。', false)
+}
 $('metrics').onclick = () => panel($('panel').hidden)
 $('dismiss').onclick = () => panel(false)
 $('probe').onclick = () => probe(active)

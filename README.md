@@ -1,8 +1,14 @@
-# freedesktop 0.2.0
+# freedesktop 0.2.1
 
-[打开手机和 Windows 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.0) · [下载 Ubuntu 快连包](https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz)
+[打开手机和 Windows 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.1) · [下载 Ubuntu 快连包](https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz)
 
 Windows 和手机用浏览器控制已登录的 Linux Xorg 桌面。Linux 窗口显示本机 ID 和 6 位数字密码，网页上的**用户名就是本机 ID**。ID 和密码在重启后保留。一个 Linux 窗口同时接受一台控制端。
+
+## 手机跨网络连接
+
+**更新两端至 0.2.1**。手机继续使用上方的固定网页，Linux 端替换快连包后关闭旧进程并重新启动。原有 ID 和密码可继续使用。无需单独租用服务器。
+
+使用公共网页时先尝试 WebRTC 直连。如果连接未能建立，或浏览器没有可用的 ICE 地址或 H.264 解码器，双方会切换到 [Piping Server](https://github.com/nwtgck/piping-server) 的 ppng.io 公共实例。页面显示「加密中继」。中继需要双方都能访问 ppng.io，依赖该公共服务的可用性，可能有数百毫秒甚至更长延迟。使用 `--direct` 可以拒绝中继。专用站点保留自己的 TURN 配置，不能自动转到公共服务。
 
 ## 开始使用
 
@@ -22,9 +28,9 @@ Windows 和手机用浏览器控制已登录的 Linux Xorg 桌面。Linux 窗口
 | 使用方式 | 网页 | 网络条件 |
 | --- | --- | --- |
 | 专用公网服务，推荐 | 下方部署的 HTTPS 域名 | 两端主动向外建立连接。可通过 TURN 中继跨运营商、移动网络和部分受限网络 |
-| 公共信令 | [GitHub Pages 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.0)，也可在电脑本地打开下载的 `freedesktop.html` | 使用 ppng.io 传信令，WebRTC 需能直连。没有 TURN 时，某些 NAT 和禁用 UDP 的网络无法连接 |
+| 公共信令 | [GitHub Pages 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.1)，也可在电脑本地打开下载的 `freedesktop.html` | WebRTC 优先，直连失败时通过 ppng.io 加密中继。手机不需流式上传或 WebCodecs |
 
-没有配置专用服务时，Linux 窗口显示 GitHub Pages 地址。手机打开后应看到「连接 Linux 桌面 0.2.0」和用户名、密码两个输入框。如果仍看到旧版配对文件入口，请使用上方带版本号的链接。配置了专用服务后，改用 Linux 窗口显示的专用域名，公共网页无法连接专用服务上的设备。
+没有配置专用服务时，Linux 窗口显示 GitHub Pages 地址。手机打开后应看到「连接 Linux 桌面 0.2.1」和用户名、密码两个输入框。如果仍看到旧版配对文件入口，请使用上方带版本号的链接。配置了专用服务后，改用 Linux 窗口显示的专用域名，公共网页无法连接专用服务上的设备。
 
 ## 部署公网服务
 
@@ -42,6 +48,12 @@ docker compose up -d
 - 使用 `--config 文件路径` 可临时指定配置。也可用 `FD_SITE` 和 `FD_HOST_TOKEN` 设置站点根地址和主机注册令牌。使用 `--direct` 禁用中继。应用菜单默认读取上述标准路径。
 - 生产环境使用自己控制的站点和信令服务。网页代码和信令服务属于信任边界。六位数字的组合有限，请勿复用其他密码。个人设置以可读取的形式保存在仅本人可读写的 `~/.config/freedesktop/profile.json`，不要公开、同步或提交此文件和服务配置。
 
+## 代理与直连
+
+系统代理和 TUN 影响本机的出站路径。即便进程已经走 DIRECT，运营商或路由器的 NAT 仍可能使对端无法连接。两端都要能访问公共信令服务。浏览器把公网地址误判为局域网时，可检查本机 DNS 是否将 ppng.io 解析为代理软件的虚拟 IP。
+
+快连默认使用系统 Python 3.10。若需要用程序路径单独分流，支持在快连安装目录放置名为 `freedesktop-linux` 的系统解释器副本。仅在副本与系统解释器逐字节匹配、由当前用户拥有且其他用户不可写时使用。更新系统 Python 后请同步副本。快连本身不修改代理设置。
+
 ## 显示器与清晰度
 
 - 网页顶部并排显示 **屏幕 1**、**屏幕 2** 和 **全部屏幕**。按屏幕位置从左至右编号，星号标注主屏，高亮表示当前画面。点按钮切换，鼠标坐标跟随切换。Xorg 如果只报告一个宽高比达到 3:1 的超宽桌面，会额外提供左右半屏。改变显示器布局后重新连接即可刷新。
@@ -57,10 +69,12 @@ docker compose up -d
 | 流畅 | 1280×720 | 60 fps | 6 Mbps |
 | 省流 | 960×540 | 45 fps | 2.8 Mbps |
 
+上表为 WebRTC 上限。加密 HTTPS 中继使用 JPEG 局部更新，首帧及切屏均发送完整画面，静止时不重复发送相同图像。省流和流畅最高 18 fps，清晰与原生最高 1080p、15 fps。网页会显示控制往返，中继不提供 WebRTC 视频标记测量。浏览器长时间挂起或解码确认超时，中继会停止并释放输入。
+
 ## 操作与延迟
 
 - 电脑支持鼠标、滚轮、拖动和物理键盘。手机支持点按左键、长按右键、单指拖动、双指滚动。底部工具栏可以横向滚动。点 **键盘** 使用系统输入法，点 **发送** 提交文字。中文依赖 Linux 应用支持 GTK / IBus Unicode 输入，英文符号按 US 键盘布局处理。部分系统快捷键会被本地系统或浏览器拦截。
-- 切到后台暂停控制并将画面降到 2 fps，回到网页点 **恢复控制**。失焦、掉线和停止共享时释放按键。主机在浏览器计时器受限时主动探测，前台和后台分别容忍 18 秒和 90 秒的完全失联。
+- 切到后台暂停控制并将画面降到 2 fps，回到网页点 **恢复控制**。失焦、掉线和停止共享时释放按键。主机在浏览器计时器受限时主动探测，WebRTC 前台和后台分别容忍 18 秒和 90 秒的完全失联。
 - 控制与鼠标移动两条通道都能回传最近一次控制心跳的确认。前台超过 3 秒没有确认会暂停输入，Linux 在 4 秒收不到有序心跳时释放按键。恢复后会保留手动暂停状态。超过 12 秒仍无确认或连接已断开时，网页会在 55 秒内最多重连 5 次。可随时取消。
 - 自动重连使用只驻留在内存的临时凭据，经已建立的 WebRTC 通道下发，掉线后 60 秒内有效。连接恢复时更换凭据。手动断开、关闭网页、重新启动 Linux 共享或超时后需要重新登录。升级时请同时更新 Linux 端和网页。
 - **50 ms 是控制消息到画面回显的目标**。点上方的往返时间打开连接详情。网络往返、控制往返、采集编码、接收缓冲和解码各自统计，有重叠。点 **测量画面回显** 时，主机在下一次采集时给视频左上角临时加标记。浏览器识别实际返回的视频帧，使用预计显示时间统计 20 次采样的中位数和 P95。不含应用处理、物理显示器响应或手指按下到浏览器收到事件的时间。浏览器不支持视频帧回调时无法测量。
@@ -70,6 +84,7 @@ docker compose up -d
 
 - `desktop/window.py` 管理 GTK 主窗口和共享线程。`host.py` 负责登录、单个会话和清理。`desktop/access.py` 管理个人设置、一次性登录挑战和限速，连续五次密码错误暂停登录一分钟。
 - `desktop/signaling.py` 和 `server/broker.mjs` 在 HTTPS 上交换登录与连接信息。浏览器用主机当次公钥封装挑战、密码和随机会话密钥，凭据及 SDP 使用 AES-GCM 传送。专用服务为两端签发[限时 TURN 凭据](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf)。公共模式的信令地址由 ID 和密码派生，服务方能观察连接元数据。公共模式不适合敏感桌面。
+- `desktop/relay.py`、`desktop/relay_video.py` 和 `web/relay.js` 实现备用中继。每次登录使用独立的双向密钥，以 AES-GCM 和递增序号保护画面与控制批次，收到浏览器首帧确认后才允许控制。第三方可以观察 IP、时间、流量等元数据。信令服务和提供网页的站点仍须可信。
 - `desktop/peer.py` 建立 WebRTC，视频走 H.264/SRTP。控制消息走可靠有序数据通道，鼠标移动走无重传通道并丢弃迟到的位置。`desktop/video.py` 单线程采集编码，不排队补帧。`desktop/session.py` 和 `desktop/x11.py` 管理输入和按键释放。
 - `web/` 是浏览器源码。构建脚本生成单文件网页和公开包，无需 npm 打包。部署后重启 broker 以载入新网页。
 
@@ -86,9 +101,12 @@ python3 host.py
 `build_quick.py` 会同步生成 `freedesktop.html`、`docs/index.html`、`freedesktop-quick.pyz` 和 `dist/` 下的交付包。离线版可用 `python3 build.py wheels dist` 从 `wheels.sha256` 指定的 Ubuntu wheel 构建。
 
 ```sh
-python3 -m unittest -v test_access test_quick test_direct test_viewer
+python3 -m unittest -v test_access test_quick test_direct test_viewer test_relay test_relay_video
 python3 -m pip install playwright
 python3 test_browser.py
+python3 test_relay_browser.py
+python3 test_relay_browser.py --no-ice
+python3 test_relay_browser.py --no-h264
 python3 test_local_viewer.py
 ```
 

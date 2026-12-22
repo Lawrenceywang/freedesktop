@@ -168,6 +168,7 @@ async def share(
     *,
     direct=False,
     source=Screen,
+    connect_timeout=18,
     connected=None,
     revoke=None,
 ):
@@ -205,9 +206,12 @@ async def share(
                 continue
             await reply(result)
             session.last = session.last_control = time.monotonic()
+            deadline = session.last + connect_timeout
             last_solicit = 0
             while not ended.is_set():
                 now = time.monotonic()
+                if not session.connected and now >= deadline:
+                    break
                 if not session.watchdog(now):
                     break
                 # Browser timer throttling must not be the only heartbeat clock.
@@ -224,7 +228,7 @@ async def share(
                     await asyncio.wait_for(ended.wait(), 0.5)
                 except asyncio.TimeoutError:
                     pass
-            return
+            return session.connected
         finally:
             ended.set()
             try:

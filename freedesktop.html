@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#10151e">
 <meta name="referrer" content="no-referrer">
-<title>freedesktop 0.2.0 · 远程桌面</title>
+<title>freedesktop 0.2.1 · 远程桌面</title>
 <style>* { box-sizing: border-box }
 :root {
   color-scheme: dark;
@@ -49,6 +49,8 @@ h1 small { margin-left: 4px; color: var(--muted); font-size: 13px; font-weight: 
 p { margin: 6px 0 22px; font-size: 14px; color: var(--muted); overflow-wrap: anywhere }
 label { display: block; font-size: 14px; margin-bottom: 7px }
 #join button { width: 100%; min-height: 48px; margin-top: 14px }
+#relayInfo { font-size: 12px; margin: 12px 0 0; text-align: center }
+[data-signaling="hosted"] #relayInfo { display: none }
 #status { margin: 14px 0 0; color: var(--mint) }
 #status:empty { display: none }
 #status.error, #result.over { color: #ffb493 }
@@ -76,10 +78,10 @@ header select { padding-inline: 8px; min-width: 0; text-overflow: ellipsis }
 #stage { position: relative; min-height: 0; flex: 1; display: grid; place-items: center; grid-template: minmax(0, 1fr) / minmax(0, 1fr); overflow: hidden }
 #viewport { position: absolute; inset: 0; display: flex; overflow: hidden; overscroll-behavior: contain }
 #viewport.native { overflow: auto; scrollbar-width: thin }
-video { display: block; flex: none; margin: auto; touch-action: none; user-select: none; -webkit-touch-callout: none; -webkit-user-select: none }
-.live video { cursor: crosshair }
-#viewport.panning video { cursor: grab }
-#viewport.panning video:active { cursor: grabbing }
+#viewport > :is(video,canvas) { display: block; flex: none; margin: auto; touch-action: none; user-select: none; -webkit-touch-callout: none; -webkit-user-select: none }
+.live :is(video,canvas) { cursor: crosshair }
+#viewport.panning :is(video,canvas) { cursor: grab }
+#viewport.panning :is(video,canvas):active { cursor: grabbing }
 #tip { position: absolute; bottom: 10px; text-align: center; padding: 7px 16px; border-radius: 22px; background: #111d30ea; pointer-events: none; font-size: 14px }
 footer { border-top: 1px solid #253245; overflow-x: auto; white-space: nowrap; padding-bottom: max(8px, env(safe-area-inset-bottom)); scrollbar-width: thin }
 footer > * { flex: none }
@@ -130,7 +132,10 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
   header, footer { padding-top: 3px; padding-bottom: 3px }
   header button, footer button, select { min-height: 34px; padding-block: 4px }
 }
-#mirrorHint { position: absolute; top: 10px; max-width: calc(100% - 24px); background: #172438ed; color: #f9d599; pointer-events: none; text-align: center; padding: 6px 14px; border-radius: 10px; font-size: 13px }</style>
+#mirrorHint { position: absolute; top: 10px; max-width: calc(100% - 24px); background: #172438ed; color: #f9d599; pointer-events: none; text-align: center; padding: 6px 14px; border-radius: 10px; font-size: 13px }
+
+#room.relay #route { display: inline; font-size: 13px; color: #ffd19b }
+@media (max-width: 640px) { #room.relay #route { display: none } #room.relay #metrics::after { content: "中继"; font-size: 12px; color: #ffd19b } }</style>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -144,13 +149,14 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
 <main id="gate">
   <div class="brand"><svg><use href="#monitor"/></svg>freedesktop</div>
   <form id="join">
-    <h1>连接 Linux 桌面 <small>0.2.0</small></h1>
+    <h1>连接 Linux 桌面 <small>0.2.1</small></h1>
     <label for="username">用户名</label>
     <input id="username" required autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="32" enterkeyhint="next" placeholder="Linux 端的 ID" autofocus>
     <label for="password">密码</label>
     <input id="password" type="password" required autocomplete="current-password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" enterkeyhint="go" placeholder="6 位数字密码">
     <button id="go" class="primary">连接桌面 <svg><use href="#arrow"/></svg></button>
     <button type="button" id="cancel" hidden>取消连接</button>
+    <p id="relayInfo">直连失败时自动通过 ppng.io 加密中继</p>
     <p id="status" role="status" aria-live="polite"></p>
   </form>
 </main>
@@ -172,7 +178,7 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
     <button id="bye" aria-label="断开连接" title="断开连接"><svg><use href="#power"/></svg><span>断开</span></button>
   </header>
   <div id="stage">
-    <div id="viewport"><video id="screen" autoplay muted playsinline disablepictureinpicture></video></div>
+    <div id="viewport"><video id="screen" autoplay muted playsinline disablepictureinpicture></video><canvas id="relayScreen" hidden></canvas></div>
     <div id="tip" role="status">等待画面</div>
     <div id="mirrorHint" role="status" hidden></div>
     <aside id="panel" hidden>
@@ -211,6 +217,7 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
 <script>
 'use strict'
 // Hosted rooms are registered with a host token. Public mailboxes also depend on the password.
+const PIPE_BASE = 'https://ppng.io/'
 const utf8 = new TextEncoder()
 const text = new TextDecoder()
 const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('')
@@ -282,7 +289,7 @@ async function roundTrip(id, signal, kind, body = '') {
       }
     }
   }
-  const pipe = 'https://ppng.io/fd-remote2-'
+  const pipe = PIPE_BASE + 'fd-remote2-'
   const receipt = await request(pipe + id.room, signal, wire)
   if (!receipt.includes('Sent successfully')) throw Error('请检查用户名和主机状态。')
   return request(pipe + kind + '-' + id.sid, signal)
@@ -338,6 +345,235 @@ async function exchange(id, signal, sdp) {
   return unseal(id, answer.slice(1), 'answer')
 }
 
+// One long downstream GET, independent short POSTs upstream. Each direction
+// has its own key and sequence space, including empty video updates.
+async function relayDirection(bytes, name, usage) {
+  const [key, digest] = await Promise.all([
+    crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, [usage]),
+    crypto.subtle.digest('SHA-256', bytes)
+  ])
+  const additionalData = utf8.encode('fd3/' + name)
+  return {
+    key,
+    url: PIPE_BASE + 'fd3-' + hex(digest),
+    params(sequence) {
+      const iv = new Uint8Array(12)
+      const view = new DataView(iv.buffer)
+      view.setUint32(4, Math.floor(sequence / 0x100000000))
+      view.setUint32(8, sequence)
+      return { name: 'AES-GCM', iv, additionalData }
+    }
+  }
+}
+
+// Read exactly one field even if HTTP chunks split the length or contain
+// several frames. Never concatenate an unbounded backlog of compressed data.
+function relayReader(reader) {
+  let chunk = new Uint8Array(0)
+  return async length => {
+    const result = new Uint8Array(length)
+    let written = 0
+    while (written < length) {
+      if (!chunk.length) {
+        const next = await reader.read()
+        if (next.done) throw Error('中继视频流已结束。')
+        chunk = next.value
+        continue
+      }
+      const n = Math.min(chunk.length, length - written)
+      result.set(chunk.subarray(0, n), written)
+      chunk = chunk.subarray(n)
+      written += n
+    }
+    return result
+  }
+}
+
+async function relayImage(bytes) {
+  const blob = new Blob([bytes], { type: 'image/jpeg' })
+  if (typeof createImageBitmap === 'function') {
+    try { return await createImageBitmap(blob) } catch { /* Older Safari */ }
+  }
+  const url = URL.createObjectURL(blob)
+  try {
+    const image = new Image()
+    await new Promise((resolve, reject) => {
+      image.onload = resolve
+      image.onerror = () => reject(Error('无法解码中继画面。'))
+      image.src = url
+    })
+    return image
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+async function runRelay(s, secret, receive) {
+  if (secret.byteLength !== 64) throw Error('中继参数无效。')
+  const [up, down] = await Promise.all([
+    relayDirection(secret.subarray(0, 32), 'control', 'encrypt'),
+    relayDirection(secret.subarray(32), 'video', 'decrypt')
+  ])
+  const transport = new AbortController()
+  const { signal } = transport
+  const opts = { signal, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' }
+  const current = () => s === active && !signal.aborted && !s.cancel.signal.aborted
+  function check() {
+    if (!current()) throw new DOMException('连接已取消', 'AbortError')
+  }
+  check()
+  let fail
+  const failed = new Promise((_, reject) => { fail = reject })
+  const abort = () => fail(new DOMException('连接已取消', 'AbortError'))
+  s.cancel.signal.addEventListener('abort', abort, { once: true })
+
+  let nextPost = 0, inFlight = 0, buffered = 0, lastDrawn = -1, lastAck = -1, ackTimer, ackDue = false
+  const queue = []
+  const uploads = new Set()
+  const channel = s.channel = {
+    readyState: 'connecting',
+    get bufferedAmount() { return buffered },
+    send(message) {
+      if (!current() || channel.readyState !== 'open') return
+      const event = JSON.parse(message)
+      const move = event[0] === 'mouse' && event[3] === 'move'
+      if (move && queue[queue.length - 1]?.move) buffered -= queue.pop().size
+      const size = utf8.encode(message).length + 1
+      if (queue.length >= 256 || buffered + size > 65536 || size > 3000) {
+        if (!move) fail(Error('中继控制通道已阻塞。'))
+        return
+      }
+      queue.push({ event, size, move })
+      buffered += size
+      // Coalesce commands from a single tap, key press or UI update.
+      queueMicrotask(flush)
+    }
+  }
+
+  async function post(batch, size) {
+    const index = nextPost++
+    inFlight++
+    try {
+      const plain = utf8.encode(JSON.stringify(batch))
+      const sealed = await crypto.subtle.encrypt(up.params(index), up.key, plain)
+      check()
+      const body = btoa(String.fromCharCode(...new Uint8Array(sealed)))
+      const receipt = await request(up.url + '-' + index, signal, body)
+      if (!receipt.includes('Sent successfully')) throw Error('中继未能送达控制请求。')
+    } catch (error) {
+      fail(error)
+      return
+    } finally {
+      inFlight--
+      buffered -= size
+    }
+    flush()
+  }
+
+  function flush(ackOnly = false) {
+    if (ackOnly) ackDue = true
+    if (s.leaving || !current() || lastDrawn < 0 || inFlight >= 2 || (!queue.length && !ackDue)) return
+    // The first command the host sees after hello must confirm a full frame.
+    ackDue = false
+    if (!queue.length && lastAck === lastDrawn) {
+      ackTimer = setTimeout(() => flush(true), 500)
+      return
+    }
+    lastAck = lastDrawn
+    const batch = [['ack', lastDrawn]]
+    let size = 0
+    while (queue.length && batch.length < 32 && size + queue[0].size <= 3000) {
+      const item = queue.shift()
+      size += item.size
+      batch.push(item.event)
+    }
+    const upload = post(batch, size)
+    uploads.add(upload)
+    upload.finally(() => uploads.delete(upload))
+    clearTimeout(ackTimer)
+    ackTimer = setTimeout(() => flush(true), 500)
+  }
+
+  s.closeRelay = async () => {
+    clearTimeout(ackTimer)
+    queue.length = 0
+    // Complete already numbered requests before sending the final command.
+    await Promise.allSettled(uploads)
+    if (current()) await post([['bye']], 0)
+  }
+
+  async function download() {
+    const response = await fetch(down.url, opts)
+    if (!response.ok || !response.body) throw Error('中继视频请求失败，HTTP ' + response.status)
+    const read = relayReader(response.body.getReader())
+    const canvas = $('relayScreen')
+    const context = canvas.getContext('2d', { alpha: false })
+    const pending = []
+    for (let index = 0; ; index++) {
+      check()
+      const length = new DataView((await read(4)).buffer).getUint32(0)
+      if (length < 18 || length > 8 * 1024 * 1024) throw Error('中继视频包过长或不完整。')
+      const data = await crypto.subtle.decrypt(down.params(index), down.key, await read(length))
+      check()
+      const size = new DataView(data).getUint16(0)
+      if (size + 2 > data.byteLength) throw Error('中继画面信息不完整。')
+      const [w, h, x, y, events] = JSON.parse(text.decode(new Uint8Array(data, 2, size)))
+      if (![w, h, x, y].every(Number.isInteger) || w < 1 || h < 1 || w > 8192 || h > 8192 ||
+          w * h > 16777216 || x < 0 || y < 0 || !Array.isArray(events) ||
+          events.length + pending.length > 256 || !events.every(Array.isArray)) {
+        throw Error('中继画面信息无效。')
+      }
+      pending.push(...events)
+      const jpeg = new Uint8Array(data, size + 2)
+      const initial = lastDrawn < 0
+      if (jpeg.length) {
+        const image = await relayImage(jpeg)
+        try {
+          check()
+          const resize = canvas.width !== w || canvas.height !== h
+          if (x + image.width > w || y + image.height > h ||
+              ((initial || resize) && (x || y || image.width !== w || image.height !== h))) {
+            throw Error('中继画面尺寸不匹配。')
+          }
+          if (resize) { canvas.width = w; canvas.height = h }
+          context.drawImage(image, x, y)
+          s.relayFrames++
+          lastDrawn = index
+          if (initial) {
+            channel.readyState = 'open'
+            opened(s)
+            check()
+            flush(true)
+          }
+          if (initial || resize) fit()
+        } finally {
+          image.close?.()
+        }
+      } else {
+        if (initial) continue
+        lastDrawn = index
+      }
+      for (const event of pending) {
+        check()
+        receive(event)
+      }
+      pending.length = 0
+    }
+  }
+
+  s.relayFrames = 0
+  try {
+    post([['hello', 1]], 0)
+    await Promise.race([download(), failed])
+  } finally {
+    channel.readyState = 'closed'
+    s.closeRelay = null
+    clearTimeout(ackTimer)
+    s.cancel.signal.removeEventListener('abort', abort)
+    transport.abort()
+  }
+}
+
 function gather(pc, signal, timeout) {
   return new Promise(resolve => {
     const finish = () => {
@@ -385,46 +621,15 @@ function offerWithLevel(sdp, level) {
 
 async function connect(s, username, password) {
   const signal = s.cancel.signal
-  let failure = 'WebRTC 连接失败，请重试。'
-  if (!window.isSecureContext || !window.RTCPeerConnection || !window.CompressionStream || !window.DecompressionStream) {
+  if (!window.isSecureContext || !window.CompressionStream || !window.DecompressionStream) {
     throw Error('请用新版 Chrome、Edge 或 Safari 在 HTTPS 下打开。')
   }
   const [id, level] = await Promise.all([login(username, password, signal, s.resume), decoderLevel()])
   const { hosted, room, hostKey } = id
-  const servers = [{ urls: 'stun:stun.cloudflare.com:3478' }, ...id.ice]
   if (signal.aborted) return
   const viewer = markViewer(s)
-  const pc = s.pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle' })
-  const tr = pc.addTransceiver('video', { direction: 'recvonly' })
-  const codecs = RTCRtpReceiver.getCapabilities?.('video')?.codecs
-  if (codecs && tr.setCodecPreferences) {
-    const h264 = codecs.filter(c => c.mimeType.toLowerCase() === 'video/h264' && /packetization-mode=1/.test(c.sdpFmtpLine))
-    if (!h264.length) throw Error('当前浏览器未启用 H.264 视频。')
-    tr.setCodecPreferences([...h264, ...codecs.filter(c => c.mimeType.toLowerCase() === 'video/rtx')])
-  }
-  pc.ontrack = event => {
+  function receive(data) {
     if (signal.aborted) return
-    for (const property of ['jitterBufferTarget', 'playoutDelayHint']) {
-      if (property in event.receiver) {
-        try { event.receiver[property] = 0 } catch {}
-      }
-    }
-    video.srcObject = new MediaStream([event.track])
-    video.play().catch(() => { if (!signal.aborted) note('点按画面播放') })
-  }
-  pc.onconnectionstatechange = () => {
-    if (signal.aborted) return
-    if (pc.connectionState === 'failed') reconnect(s, failure)
-    if (s.opened && pc.connectionState === 'disconnected') holdInput(s)
-    if (s.opened && pc.connectionState === 'connected') heartbeat(s)
-  }
-  const channel = s.channel = pc.createDataChannel('controls')
-  s.motion = pc.createDataChannel('motion', { ordered: false, maxRetransmits: 0 })
-  channel.onopen = () => opened(s)
-  channel.onclose = () => reconnect(s, '对端已断开。')
-  channel.onmessage = s.motion.onmessage = event => {
-    if (signal.aborted) return
-    const data = JSON.parse(event.data)
     if (data[0] === 'resume') {
       s.resume = { hosted, room, hostKey, ticket: data[1] }
     } else if (data[0] === 'displays') {
@@ -436,28 +641,103 @@ async function connect(s, username, password) {
     }
   }
 
-  status(servers.length > 1 ? '正在探测直连和 TURN 线路…' : '正在探测直连线路…')
-  await pc.setLocalDescription(await pc.createOffer())
-  await gather(pc, signal, servers.length > 1 ? 5500 : 3000)
-  if (signal.aborted) return
-  const offer = offerWithLevel(pc.localDescription.sdp, level) + viewer
-  if (!offer.includes('a=candidate:')) throw Error('未找到可用网络地址，请检查 WebRTC 设置。')
+  let secret, pc, failure = 'WebRTC 连接失败。'
+  function fallback() {
+    if (signal.aborted || s.relay) return
+    if (s.opened || !secret) return reconnect(s, failure)
+    s.relay = true
+    clearTimeout(s.deadline)
+    if (pc) {
+      pc.ontrack = pc.onconnectionstatechange = null
+      if (s.channel) s.channel.onclose = s.channel.onopen = s.channel.onmessage = null
+      if (s.motion) s.motion.onmessage = null
+      pc.close()
+      s.pc = null
+      video.srcObject = null
+    }
+    s.motion = { readyState: 'closed' }
+    status('正在切换到加密中继 ppng.io，延迟可能较高…')
+    s.deadline = setTimeout(() => reconnect(s, '中继超时，请检查两端到 ppng.io 的连接。'), 25000)
+    runRelay(s, secret, receive).catch(error => {
+      if (!signal.aborted) reconnect(s, error instanceof TypeError ?
+        '中继连接中断，请检查两端到 ppng.io 的连接。' : error.message)
+    })
+  }
+
+  const servers = [{ urls: 'stun:stun.cloudflare.com:3478' }, ...id.ice]
+  let offer
+  try {
+    pc = s.pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle' })
+    const tr = pc.addTransceiver('video', { direction: 'recvonly' })
+    const codecs = window.RTCRtpReceiver?.getCapabilities?.('video')?.codecs
+    if (codecs && tr.setCodecPreferences) {
+      const h264 = codecs.filter(c => c.mimeType.toLowerCase() === 'video/h264' && /packetization-mode=1/.test(c.sdpFmtpLine))
+      if (!h264.length) throw Error('当前浏览器未启用 H.264 视频。')
+      tr.setCodecPreferences([...h264, ...codecs.filter(c => c.mimeType.toLowerCase() === 'video/rtx')])
+    }
+    pc.ontrack = event => {
+      if (signal.aborted || s.relay) return
+      for (const property of ['jitterBufferTarget', 'playoutDelayHint']) {
+        if (property in event.receiver) {
+          try { event.receiver[property] = 0 } catch {}
+        }
+      }
+      video.srcObject = new MediaStream([event.track])
+      video.play().catch(() => { if (!signal.aborted && !s.relay) note('点按画面播放') })
+    }
+    const channel = s.channel = pc.createDataChannel('controls')
+    s.motion = pc.createDataChannel('motion', { ordered: false, maxRetransmits: 0 })
+    channel.onopen = () => { if (!s.relay) opened(s) }
+    channel.onmessage = s.motion.onmessage = event => {
+      if (!s.relay) receive(JSON.parse(event.data))
+    }
+    status(servers.length > 1 ? '正在探测直连和 TURN 线路…' : '正在探测直连线路…')
+    await pc.setLocalDescription(await pc.createOffer())
+    await gather(pc, signal, servers.length > 1 ? 5500 : 3500)
+    if (signal.aborted) return
+    const sdp = pc.localDescription.sdp
+    if (!sdp.includes('a=candidate:')) throw Error('未找到 WebRTC 网络地址。')
+    offer = offerWithLevel(sdp, level) + viewer + (hosted ? '' : 'a=x-fd-https:1\r\n')
+  } catch (error) {
+    if (signal.aborted) return
+    if (hosted) throw error
+    // Mobile browsers without WebRTC, ICE candidates or H.264 can request
+    // the same authenticated fallback directly, without a second login.
+    offer = { transport: 'https-v1', viewer }
+  }
   status('正在等待 Linux 响应…')
-  const answer = await exchange(id, signal, offer)
+  const result = await exchange(id, signal, offer)
   if (signal.aborted) return
+  if (result?.error === 'direct-only') throw Error('Linux 已限制为仅直连，当前浏览器无法建立 WebRTC。')
+  if (!hosted && result?.relay) secret = binary(result.relay)
+  const answer = typeof result === 'string' ? result : result.sdp
+  if (!answer) return fallback()
   const relay = / typ relay /.test(offer + answer)
   failure = relay ? 'WebRTC 连接失败，请检查 TURN 端口和网络。' :
-    '直连失败。跨运营商或受限网络请在 Linux 端配置带 TURN 的公网服务。'
+    hosted ? '直连失败，专用站点未返回可用的 TURN 地址。' :
+    '直连失败，请更新 Linux 快连到 0.2.1 并确认未使用 --direct。'
   status(relay ? '正在选择 WebRTC 线路…' : '正在建立 WebRTC 直连…')
   clearTimeout(s.deadline)
-  s.deadline = setTimeout(() => reconnect(s, failure), 16000)
-  await pc.setRemoteDescription({ type: 'answer', sdp: answer })
+  s.deadline = setTimeout(fallback, secret ? 6500 : 16000)
+  pc.onconnectionstatechange = () => {
+    if (signal.aborted || s.relay) return
+    if (pc.connectionState === 'failed') fallback()
+    if (s.opened && pc.connectionState === 'disconnected') holdInput(s)
+    if (s.opened && pc.connectionState === 'connected') heartbeat(s)
+  }
+  s.channel.onclose = () => s.opened ? reconnect(s, '对端已断开。') : fallback()
+  try { await pc.setRemoteDescription({ type: 'answer', sdp: answer }) }
+  catch (error) {
+    if (!secret) throw error
+    fallback()
+  }
 }
 
 // Keep motion expendable. Ordered clicks carry absolute positions even if every
 // move in a drag is dropped. A sequence number fences off pre-release moves.
 function bindInput(s) {
   const signal = s.cancel.signal
+  const surface = s.relay ? $('relayScreen') : video
   const on = (element, name, handler) => element.addEventListener(name, handler, { signal })
   const fingers = new Map()
   const modifiers = [...document.querySelectorAll('[data-mod]')]
@@ -467,7 +747,7 @@ function bindInput(s) {
   let start = null, lastMove = 0, scroll = 0
 
   function point(event, action, button = 0, reliable = false) {
-    const rect = video.getBoundingClientRect()
+    const rect = surface.getBoundingClientRect()
     if (!rect.width || !rect.height) return
     const x = (event.clientX - rect.left) / rect.width
     const y = (event.clientY - rect.top) / rect.height
@@ -511,27 +791,27 @@ function bindInput(s) {
       return false
     }
     if (!enabled) note('请先恢复控制')
-    else if (video.paused) video.play().catch(() => note('浏览器未允许播放'))
-    return enabled && video.readyState >= 2 && !video.paused
+    else if (!s.relay && video.paused) video.play().catch(() => note('浏览器未允许播放'))
+    return enabled && (s.relay || (video.readyState >= 2 && !video.paused))
   }
   function tap(key) {
     send(s, ['key', key, true])
     send(s, ['key', key, false])
   }
 
-  on(video, 'contextmenu', e => e.preventDefault())
-  on(video, 'pointerdown', e => {
+  on(surface, 'contextmenu', e => e.preventDefault())
+  on(surface, 'pointerdown', e => {
     e.preventDefault()
     if (s.panning) {
       if (!panStart) {
-        video.setPointerCapture(e.pointerId)
+        surface.setPointerCapture(e.pointerId)
         panStart = { id: e.pointerId, x: viewport.scrollLeft + e.clientX, y: viewport.scrollTop + e.clientY }
       }
       return
     }
     if (!ready() || e.button > 2) return
     document.activeElement?.blur()
-    video.setPointerCapture(e.pointerId)
+    surface.setPointerCapture(e.pointerId)
     fingers.set(e.pointerId, e)
     if (fingers.size > 1) {
       if (dragging) send(s, ['release', ++seq])
@@ -548,9 +828,9 @@ function bindInput(s) {
       point(e, 'down', start.button)
     }
   })
-  on(video, 'pointermove', e => {
+  on(surface, 'pointermove', e => {
     if (panStart?.id === e.pointerId) viewport.scrollTo(panStart.x - e.clientX, panStart.y - e.clientY)
-    if (s.panning || s.pendingDisplay != null || !enabled || video.readyState < 2) return
+    if (s.panning || s.pendingDisplay != null || !enabled || (!s.relay && video.readyState < 2)) return
     const prev = fingers.get(e.pointerId)
     if (!prev) {
       if (e.pointerType === 'mouse' && !fingers.size) point(e, 'move')
@@ -574,7 +854,7 @@ function bindInput(s) {
     }
     point(e, 'move')
   })
-  on(video, 'pointerup', e => {
+  on(surface, 'pointerup', e => {
     if (panStart?.id === e.pointerId) panStart = null
     if (!fingers.delete(e.pointerId) || !start) return
     if (!scrolling) {
@@ -588,12 +868,12 @@ function bindInput(s) {
     }
   })
   for (const event of ['lostpointercapture', 'pointercancel']) {
-    on(video, event, e => {
+    on(surface, event, e => {
       if (panStart?.id === e.pointerId) panStart = null
       if (fingers.has(e.pointerId)) release()
     })
   }
-  on(video, 'wheel', e => {
+  on(surface, 'wheel', e => {
     if (s.panning || !ready()) return
     e.preventDefault()
     point(e, 'move', 0, true)
@@ -601,7 +881,7 @@ function bindInput(s) {
   })
 
   function key(e) {
-    if (s.panning || s.pendingDisplay != null || !enabled || video.readyState < 2 || e.isComposing || e.key === 'F11') return
+    if (s.panning || s.pendingDisplay != null || !enabled || (!s.relay && video.readyState < 2) || e.isComposing || e.key === 'F11') return
     if (e.target.matches?.('input,select,textarea') ||
         (e.target.matches?.('button') && ['Enter', 'Space'].includes(e.code))) return
     e.preventDefault()
@@ -701,6 +981,20 @@ function describeRoute(stats) {
 async function measure(s) {
   const now = performance.now()
   if (document.hidden) return
+  if (s.relay) {
+    const elapsed = now - (s.sampleTime ?? s.opened)
+    const fps = Math.round(1000 * (s.relayFrames - (s.sampleFrames || 0)) / Math.max(1, elapsed))
+    if (elapsed > 500) {
+      s.sampleTime = now
+      s.sampleFrames = s.relayFrames
+      $('summary').textContent = '往返 ' + ms(s.rtt) + ' · ' + (fps ? fps + ' fps' : '静态画面')
+      $('loss').textContent = fps + ' fps / —'
+    }
+    $('rtt').textContent = ms(s.rtt)
+    $('encode').textContent = (s.encoder || '') + ' ' + ms(s.cost)
+    $('pixels').textContent = $('relayScreen').width + ' × ' + $('relayScreen').height
+    return
+  }
   if (video.readyState < 2 && now - s.visibleSince > 12000) return reconnect(s, '未收到视频，请检查 Xorg 和编码器。')
   if (s.measuring) return
   s.measuring = true
@@ -852,7 +1146,7 @@ function visibility(s) {
     s.visibleSince = performance.now()
     s.previous = null
     send(s, ['keyframe'])
-    video.play().catch(() => {})
+    if (!s.relay) video.play().catch(() => {})
   }
   heartbeat(s)
 }
@@ -917,11 +1211,14 @@ function note(message) {
 }
 
 function fit() {
-  if (!video.videoWidth || !video.videoHeight) return
+  const surface = active?.relay ? $('relayScreen') : video
+  const width = active?.relay ? surface.width : video.videoWidth
+  const height = active?.relay ? surface.height : video.videoHeight
+  if (!width || !height) return
   const scale = active?.native ? 1 :
-    Math.min($('stage').clientWidth / video.videoWidth, $('stage').clientHeight / video.videoHeight)
-  video.style.width = Math.floor(video.videoWidth * scale) + 'px'
-  video.style.height = Math.floor(video.videoHeight * scale) + 'px'
+    Math.min($('stage').clientWidth / width, $('stage').clientHeight / height)
+  surface.style.width = Math.floor(width * scale) + 'px'
+  surface.style.height = Math.floor(height * scale) + 'px'
 }
 new ResizeObserver(fit).observe($('stage'))
 video.onresize = fit
@@ -1017,7 +1314,7 @@ function displays(s, monitors, current) {
 }
 
 function send(s, data, motion = false) {
-  if (!s || active !== s) return
+  if (!s || active !== s || s.leaving) return
   const ch = motion && s.motion?.readyState === 'open' ? s.motion : s.channel
   if (ch?.readyState !== 'open' || (motion && ch.bufferedAmount > 1200)) return
   if (ch.bufferedAmount > 65536) return reconnect(s, '控制通道已阻塞。')
@@ -1032,16 +1329,22 @@ function opened(s) {
   $('toggle').disabled = false
   $('gate').hidden = true
   $('room').hidden = false
-  $('route').textContent = 'WebRTC'
+  video.hidden = !!s.relay
+  $('relayScreen').hidden = !s.relay
+  $('room').classList.toggle('relay', !!s.relay)
+  $('route').textContent = s.relay ? '加密中继' : 'WebRTC'
   $('summary').textContent = '连接详情'
   for (const el of document.querySelectorAll('dd')) el.textContent = '—'
-  $('path').textContent = 'WebRTC'
-  $('result').textContent = '测量控制消息发出到视频标记显示的时间。左上角会短暂闪烁，不含应用处理时间。'
+  $('path').textContent = s.relay ? 'HTTPS · ppng.io' : 'WebRTC'
+  $('probe').hidden = !!s.relay
+  $('result').textContent = s.relay ? '直连不可用，正在使用加密中继。静止时仅传送变化区域，操作延迟可能较高。' :
+    '测量控制消息发出到视频标记显示的时间。左上角会短暂闪烁，不含应用处理时间。'
   $('result').classList.remove('over')
   setNative(s, !!s.native)
   bindInput(s)
   selectMode(s, $('mode').value)
-  if (s.attempt) note(s.wantsControl ? '已重新连接' : '已重新连接 · 控制已暂停')
+  if (s.relay) note('已切换到加密中继 · 延迟可能较高')
+  else if (s.attempt) note(s.wantsControl ? '已重新连接' : '已重新连接 · 控制已暂停')
   else note(navigator.maxTouchPoints ? '点按左键 · 长按右键 · 双指滚动' : '已连接 · 可操作')
   visibility(s)
   s.watch = setInterval(() => monitor(s), 1000)
@@ -1071,6 +1374,12 @@ function retire(s, logout) {
   s.cancel.abort()
   s.pc?.close()
   video.srcObject = null
+  if (s.relay) {
+    $('relayScreen').hidden = true
+    $('relayScreen').width = 0
+    video.hidden = false
+    $('room').classList.remove('relay')
+  }
   $('display').hidden = true
   $('display').replaceChildren()
   $('display').removeAttribute('aria-busy')
@@ -1093,6 +1402,7 @@ const backoff = [500, 1800, 4000, 8000, 10000]
 
 function reconnect(s, reason) {
   if (active !== s || s.closing) return
+  if (s.leaving) return finish(s, '已断开连接。', false)
   if (!s.resume) return finish(s, reason)
   const stable = s.opened && performance.now() - s.opened >= 30000
   const index = stable ? 0 : s.attempt || 0
@@ -1117,7 +1427,7 @@ function reconnect(s, reason) {
       next.retry = setTimeout(retry, 1000)
       return
     }
-    next.deadline = setTimeout(() => reconnect(next, failed), 20000)
+    next.deadline = setTimeout(() => reconnect(next, failed), 35000)
     connect(next).catch(error => {
       if (error instanceof LoginExpired) finish(next, error.message)
       else reconnect(next, failed)
@@ -1146,7 +1456,16 @@ $('password').oninput = () => {
 }
 $('join').onsubmit = event => { event.preventDefault(); start() }
 $('cancel').onclick = () => finish(active, '已取消。', false)
-$('bye').onclick = () => finish(active, '已断开连接。', false)
+$('bye').onclick = async () => {
+  const s = active
+  if (!s || s.leaving) return
+  if (s.relay && s.closeRelay) {
+    s.leaving = true
+    note('正在断开…')
+    await Promise.race([s.closeRelay(), new Promise(resolve => setTimeout(resolve, 2000))])
+  }
+  finish(s, '已断开连接。', false)
+}
 $('metrics').onclick = () => panel($('panel').hidden)
 $('dismiss').onclick = () => panel(false)
 $('probe').onclick = () => probe(active)

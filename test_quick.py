@@ -32,6 +32,22 @@ class TestQuick(unittest.TestCase):
             self.assertFalse((home / ".config/autostart").exists())
             self.assertEqual((app / quick.PROGRAM).read_bytes(), program.read_bytes())
 
+    def test_dedicated_executable_must_match_system_python(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            system = folder / "python3"
+            local = folder / "freedesktop-linux"
+            system.write_bytes(b"system")
+            self.assertEqual(quick.interpreter(folder, system), system)
+            local.write_bytes(b"system")
+            local.chmod(0o700)
+            self.assertEqual(quick.interpreter(folder, system), local)
+            local.write_bytes(b"forged")
+            self.assertEqual(quick.interpreter(folder, system), system)
+            local.write_bytes(b"system")
+            local.chmod(0o777)
+            self.assertEqual(quick.interpreter(folder, system), system)
+
     def test_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config/profile.json"

@@ -1,4 +1,5 @@
 // Hosted rooms are registered with a host token. Public mailboxes also depend on the password.
+const PIPE_BASE = 'https://ppng.io/'
 const utf8 = new TextEncoder()
 const text = new TextDecoder()
 const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('')
@@ -70,7 +71,7 @@ async function roundTrip(id, signal, kind, body = '') {
       }
     }
   }
-  const pipe = 'https://ppng.io/fd-remote2-'
+  const pipe = PIPE_BASE + 'fd-remote2-'
   const receipt = await request(pipe + id.room, signal, wire)
   if (!receipt.includes('Sent successfully')) throw Error('请检查用户名和主机状态。')
   return request(pipe + kind + '-' + id.sid, signal)

@@ -41,6 +41,8 @@ h1 small { margin-left: 4px; color: var(--muted); font-size: 13px; font-weight: 
 p { margin: 6px 0 22px; font-size: 14px; color: var(--muted); overflow-wrap: anywhere }
 label { display: block; font-size: 14px; margin-bottom: 7px }
 #join button { width: 100%; min-height: 48px; margin-top: 14px }
+#relayInfo { font-size: 12px; margin: 12px 0 0; text-align: center }
+[data-signaling="hosted"] #relayInfo { display: none }
 #status { margin: 14px 0 0; color: var(--mint) }
 #status:empty { display: none }
 #status.error, #result.over { color: #ffb493 }
@@ -68,10 +70,10 @@ header select { padding-inline: 8px; min-width: 0; text-overflow: ellipsis }
 #stage { position: relative; min-height: 0; flex: 1; display: grid; place-items: center; grid-template: minmax(0, 1fr) / minmax(0, 1fr); overflow: hidden }
 #viewport { position: absolute; inset: 0; display: flex; overflow: hidden; overscroll-behavior: contain }
 #viewport.native { overflow: auto; scrollbar-width: thin }
-video { display: block; flex: none; margin: auto; touch-action: none; user-select: none; -webkit-touch-callout: none; -webkit-user-select: none }
-.live video { cursor: crosshair }
-#viewport.panning video { cursor: grab }
-#viewport.panning video:active { cursor: grabbing }
+#viewport > :is(video,canvas) { display: block; flex: none; margin: auto; touch-action: none; user-select: none; -webkit-touch-callout: none; -webkit-user-select: none }
+.live :is(video,canvas) { cursor: crosshair }
+#viewport.panning :is(video,canvas) { cursor: grab }
+#viewport.panning :is(video,canvas):active { cursor: grabbing }
 #tip { position: absolute; bottom: 10px; text-align: center; padding: 7px 16px; border-radius: 22px; background: #111d30ea; pointer-events: none; font-size: 14px }
 footer { border-top: 1px solid #253245; overflow-x: auto; white-space: nowrap; padding-bottom: max(8px, env(safe-area-inset-bottom)); scrollbar-width: thin }
 footer > * { flex: none }
@@ -123,3 +125,6 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
   header button, footer button, select { min-height: 34px; padding-block: 4px }
 }
 #mirrorHint { position: absolute; top: 10px; max-width: calc(100% - 24px); background: #172438ed; color: #f9d599; pointer-events: none; text-align: center; padding: 6px 14px; border-radius: 10px; font-size: 13px }
+
+#room.relay #route { display: inline; font-size: 13px; color: #ffd19b }
+@media (max-width: 640px) { #room.relay #route { display: none } #room.relay #metrics::after { content: "中继"; font-size: 12px; color: #ffd19b } }
