@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#10151e">
 <meta name="referrer" content="no-referrer">
-<title>freedesktop 0.2.5 · 远程桌面</title>
+<title>freedesktop 0.2.6 · 远程桌面</title>
 <style>/* CSS */</style>
 </head>
 <body>
@@ -20,7 +20,7 @@
 <main id="gate">
   <div class="brand"><svg><use href="#monitor"/></svg>freedesktop</div>
   <form id="join">
-    <h1>连接 Linux 桌面 <small>0.2.5</small></h1>
+    <h1>连接 Linux 桌面 <small>0.2.6</small></h1>
     <p id="status" role="status" aria-live="polite"></p>
     <label for="username">用户名</label>
     <input id="username" required autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="32" enterkeyhint="next" placeholder="Linux 端的 ID">
@@ -63,6 +63,7 @@
         <dt>帧率 / 丢包</dt><dd id="loss">—</dd>
         <dt>画面</dt><dd id="pixels">—</dd>
       </dl>
+      <p id="iceInfo"></p>
       <button id="probe">测量画面回显</button>
       <p id="result" role="status">左上角会短暂闪烁。测量控制消息发出到视频标记显示的时间，不含软件响应。</p>
     </aside>

@@ -225,7 +225,20 @@ class TestDirect(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.last_control, ordered)
 
     async def test_h264(self):
-        patcher = patch("aioice.ice.get_host_addresses", return_value=["127.0.0.1"])
+        await self.check_h264("127.0.0.1")
+
+    async def test_ipv6_h264(self):
+        import socket
+
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
+                sock.bind(("::1", 0))
+        except OSError:
+            self.skipTest("IPv6 loopback unavailable")
+        await self.check_h264("::1")
+
+    async def check_h264(self, ip):
+        patcher = patch("aioice.ice.get_host_addresses", return_value=[ip])
         patcher.start()
         self.addCleanup(patcher.stop)
         client, host = new_peer(stun=None), new_peer(stun=None)
@@ -246,7 +259,19 @@ class TestDirect(unittest.IsolatedAsyncioTestCase):
                     pong.set()
 
             await client.setLocalDescription(await client.createOffer())
-            sdp = await answer(host, client.localDescription.sdp, video, session, end)
+            # Chrome's bundled offer carries candidates only on video. Check
+            # the host can initiate ICE before the browser gets its answer.
+            first, app = client.localDescription.sdp.split("m=application", 1)
+            app = "".join(
+                line
+                for line in app.splitlines(keepends=True)
+                if not line.startswith(("a=candidate:", "a=end-of-candidates"))
+            )
+            offer = first + "m=application" + app
+            sdp = await answer(host, offer, video, session, end, public=True)
+            transport = host.getTransceivers()[0].sender.transport.transport
+            self.assertIs(transport, host.sctp.transport.transport)
+            self.assertEqual([c.ip for c in transport.getRemoteCandidates()], [ip])
             self.assertIn("H264", sdp)
             self.assertNotIn("VP8", sdp)
             from aiortc import RTCSessionDescription

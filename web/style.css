@@ -93,6 +93,8 @@ dt { color: var(--muted) }
 dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
 #probe { width: 100%; color: var(--blue) }
 #result { font-size: 13px; margin: 10px 0 0 }
+#iceInfo { font-size: 13px; line-height: 1.55; color: var(--muted); margin: 0 0 10px }
+#iceInfo:empty { display: none }
 #composer button { flex: none }
 @media (max-width: 1200px) {
   header strong, #bye span { display: none }

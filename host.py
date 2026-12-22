@@ -68,10 +68,16 @@ async def connect_viewer(device, settings, request, ice, respond, login, status)
     from desktop.peer import share
 
     relay_only = isinstance(request, dict)
+    features = set() if relay_only else set(request.splitlines())
+    # A retry-capable public client needs a free mailbox for a fresh offer.
+    # Don't start waiting for the relay handshake on the first attempt.
+    first = not settings.site and "a=x-fd-retry:1" in features
+    second = not settings.site and "a=x-fd-retry:2" in features
     allow = (
         not settings.direct
         and not settings.site
-        and (relay_only or "a=x-fd-https:1" in request.splitlines())
+        and not first
+        and (relay_only or "a=x-fd-https:1" in features)
     )
     secret = os.urandom(64) if allow else None
     if relay_only and not allow:
@@ -79,7 +85,11 @@ async def connect_viewer(device, settings, request, ice, respond, login, status)
         return
 
     async def reply(sdp):
-        if secret is None:
+        if first:
+            await respond({"sdp": sdp, "retry": True})
+        elif sdp is None and secret is None:
+            await respond({"error": "negotiation"})
+        elif secret is None:
             # Preserve the v0.2.0 reply for older controllers and dedicated sites.
             await respond(sdp)
         else:
@@ -92,14 +102,18 @@ async def connect_viewer(device, settings, request, ice, respond, login, status)
     if relay_only:
         await reply(None)
     else:
-        status("正在建立连接")
+        status("正在重试直连" if second else "正在建立连接")
+        timeout = 8 if first or allow else 18
+        if second and allow:
+            timeout = 12
         used = await share(
             device,
             request,
             ice,
             reply,
             direct=settings.direct,
-            connect_timeout=8 if allow else 18,
+            connect_timeout=timeout,
+            public=not settings.site,
             connected=connected,
             revoke=login.revoke,
         )

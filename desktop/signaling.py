@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from .envelope import room
 
-PAGES = "https://lawrenceywang.github.io/freedesktop/?v=0.2.4"
+PAGES = "https://lawrenceywang.github.io/freedesktop/?v=0.2.6"
 PIPE = "https://ppng.io/"
 CONFIG = Path.home() / ".config/freedesktop/config.json"
 

@@ -1,7 +1,8 @@
 """Loopback-only mobile test of the public signaling and encrypted relay paths.
 
-The default case drops the WebRTC answer. Use --direct-failed to repeat it
-with a direct-only host and check the login error. Pass --no-ice or --no-h264 to
+The default case drops both WebRTC answers. Use --direct-failed to repeat it
+with a direct-only host, or --retry-success to accept the second answer.
+Pass --no-ice or --no-h264 to
 simulate missing capabilities, --buffered to hold small downstream updates
 for 16 KiB, --relay-only to test an explicit ?relay=1 connection,
 --slow-control to delay hello and suppress the first control POST receipt,
@@ -36,6 +37,7 @@ HEADERS = (
 )
 BLOCK = 16 * 1024
 FORCED = {"relay-only", "slow-control", "aborted", "large-first", "reconnect"}
+RETRY = {"timeout", "direct-failed", "retry-success"}
 
 
 def large_desktop():
@@ -69,6 +71,7 @@ class LoopbackPipe:
         self.withheld = 0
         self.inbox = "/fd-remote2-" + room(profile.username, profile.password)
         self.messages = []
+        self.hello_ids = set()
         self.receivers = defaultdict(asyncio.Queue)
         self.handlers = set()
         self.errors = []
@@ -160,6 +163,8 @@ class LoopbackPipe:
             body = await reader.readexactly(int(headers["content-length"]))
             if path == self.inbox:
                 self.messages.append(body[:1].decode("ascii"))
+                if body.startswith(b"H"):
+                    self.hello_ids.add(body[1:33])
             target.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
             await target.drain()
             return
@@ -224,10 +229,14 @@ class LoopbackPipe:
 SIMULATE = r"""
     const Peer = window.RTCPeerConnection
     window.peerCount = 0
+    window.stunPlans = []
+    window.droppedPeers = []
     window.RTCPeerConnection = class extends Peer {
       constructor(cfg) {
-        window.peerCount++
+        // Record the intended servers but never send a STUN packet to them.
+        window.stunPlans.push(cfg.iceServers.flatMap(s => s.urls))
         super({...cfg, iceServers: []})
+        this.testPeer = ++window.peerCount
       }
       get localDescription() {
         const d = super.localDescription
@@ -240,8 +249,10 @@ SIMULATE = r"""
         return {type: d.type, sdp}
       }
       async setRemoteDescription(...args) {
-        if (scenario === 'relay-only') return super.setRemoteDescription(...args)
-        window.answerDropped = true
+        if (scenario === 'relay-only' || (scenario === 'retry-success' && this.testPeer === 2)) {
+          return super.setRemoteDescription(...args)
+        }
+        window.droppedPeers.push(this.testPeer)
       }
     }
     if (scenario === 'no-h264' || scenario === 'buffered') {
@@ -321,16 +332,19 @@ SIMULATE = r"""
 """
 
 
-async def expect_frame(page, index):
+async def expect_frame(page, index, surface_id="#relayScreen"):
     """Check actual decoded pixels as well as the display acknowledgement."""
     button = page.locator(f'#display button[data-display="{index}"]')
     await expect(button).to_have_attribute("aria-pressed", "true")
     await expect(button).to_be_enabled()
-    canvas = page.locator("#relayScreen")
+    canvas = page.locator(surface_id)
     for _ in range(100):
         red, _, blue, _ = await canvas.evaluate("""surface => {
+            if (surface.tagName === 'VIDEO' && surface.readyState < 2) return [0, 0, 0, 0]
             const ctx = document.createElement('canvas').getContext('2d')
-            ctx.drawImage(surface, surface.width >> 1, surface.height >> 1, 1, 1, 0, 0, 1, 1)
+            const x = (surface.videoWidth || surface.width) >> 1
+            const y = (surface.videoHeight || surface.height) >> 1
+            ctx.drawImage(surface, x, y, 1, 1, 0, 0, 1, 1)
             return [...ctx.getImageData(0,0,1,1).data]
         }""")
         # DualDisplay supplies red on screen 1 and blue on the primary.
@@ -346,6 +360,23 @@ async def wait_for_ticket(page):
             return
         await asyncio.sleep(0.05)
     raise AssertionError("no reconnect ticket within 4s of the first frame")
+
+
+async def expect_attempts(page, pipe, scenario):
+    retry = scenario in RETRY
+    sessions = 4 if scenario == "reconnect" else 2 if retry else 1
+    assert pipe.messages == ["H", "L", "O"] * sessions, pipe.messages
+    assert len(pipe.hello_ids) == sessions
+    peers = 0 if scenario in FORCED else 2 if retry else 1
+    assert await page.evaluate("window.peerCount") == peers
+    if retry:
+        dropped = await page.evaluate("window.droppedPeers")
+        assert dropped == ([1] if scenario == "retry-success" else [1, 2]), dropped
+        first, second = await page.evaluate("window.stunPlans")
+        assert "stun:stun.cloudflare.com:3478" in first, first
+        assert any(url.endswith(".google.com:19302") for url in second), second
+        assert first != second
+        assert pipe.streams == (1 if scenario == "timeout" else 0)
 
 
 async def viewer(browser, pipe, profile, device, scenario):
@@ -381,20 +412,33 @@ async def viewer(browser, pipe, profile, device, scenario):
                     c => c.mimeType.toLowerCase() === 'video/h264')""")
         await page.fill("#username", profile.username)
         await page.fill("#password", profile.password)
+        if scenario == "retry-success":
+            await expect(page.locator("#screen")).to_be_visible(timeout=42000)
+            await expect_frame(page, 2, "#screen")
+            await expect(page.locator("#route")).to_contain_text("直连")
+            await expect(page.locator("#relayScreen")).to_be_hidden()
+            assert await page.evaluate(
+                "!active.relay && active.pc.connectionState === 'connected'"
+            )
+            await page.tap("#bye")
+            await expect(page.locator("#gate")).to_be_visible()
+            assert await page.evaluate("active === null")
+            await expect_attempts(page, pipe, scenario)
+            assert not errors and not pipe.errors, (errors, pipe.errors)
+            print("PASS second WebRTC attempt, decoded H.264 and clean disconnect")
+            return
         if scenario == "direct-failed":
             status = page.locator("#status")
-            await expect(status).to_contain_text("未提供 STUN 映射地址", timeout=25000)
+            await expect(page.locator("#go")).to_be_visible(timeout=42000)
+            await expect(status).to_contain_text("未提供 STUN 映射地址")
             await expect(status).to_contain_text("仅直连")
             await expect(page.locator("#gate")).to_be_visible()
             assert "请更新" not in await page.inner_text("body")
-            assert await page.evaluate(
-                "window.answerDropped === true && active === null"
-            )
-            assert pipe.messages == ["H", "L", "O"] and pipe.streams == 0
+            assert await page.evaluate("active === null")
+            await expect_attempts(page, pipe, scenario)
             device.apply.assert_not_called()
             for field in ("#username", "#password"):
                 await expect(page.locator(field)).to_be_editable()
-            await expect(page.locator("#go")).to_be_visible()
             await expect(page.locator("#go")).to_be_enabled()
             assert not errors and not pipe.errors, (errors, pipe.errors)
             print("PASS direct-only failure, STUN diagnostic, ready to log in again")
@@ -404,12 +448,12 @@ async def viewer(browser, pipe, profile, device, scenario):
             assert await page.evaluate("active === null")
             assert "aborted" not in await page.inner_text("body")
             device.apply.assert_not_called()
+            await expect_attempts(page, pipe, scenario)
             print("PASS aborted relay request reports a handshake timeout")
             return
         canvas = page.locator("#relayScreen")
-        await expect(canvas).to_be_visible(
-            timeout=9000 if scenario == "large-first" else 20000
-        )
+        timeout = {"large-first": 9000, "timeout": 42000}.get(scenario, 20000)
+        await expect(canvas).to_be_visible(timeout=timeout)
         await expect(page.locator("#route")).to_contain_text("中继")
         reason = {
             "timeout": "未提供 STUN 映射地址",
@@ -418,9 +462,6 @@ async def viewer(browser, pipe, profile, device, scenario):
             "buffered": "未启用 H.264",
         }.get(scenario, "已跳过直连")
         await expect(page.locator("#result")).to_contain_text(reason)
-        if scenario == "timeout":
-            assert await page.evaluate("window.answerDropped === true")
-            assert pipe.messages[:3] == ["H", "L", "O"], pipe.messages
         await expect_frame(page, 2)
         if scenario == "reconnect":
             await wait_for_ticket(page)
@@ -498,10 +539,7 @@ async def viewer(browser, pipe, profile, device, scenario):
         await page.tap("#bye")
         await expect(page.locator("#gate")).to_be_visible()
         assert await page.evaluate("active === null")
-        if forced:
-            assert await page.evaluate("window.peerCount === 0")
-            sessions = 4 if scenario == "reconnect" else 1
-            assert pipe.messages == ["H", "L", "O"] * sessions, pipe.messages
+        await expect_attempts(page, pipe, scenario)
         assert not errors and not pipe.errors, (errors, pipe.errors)
         print("PASS", scenario, "public relay, mobile displays, tap, IME, disconnect")
     except Exception:
@@ -543,8 +581,12 @@ async def main(scenario):
             # The WebRTC attempt prepares its own grabber before ICE fails.
             patch("mss.MSS", side_effect=lambda **kwargs: DualDisplay()),
             patch(
-                "desktop.peer.new_peer", side_effect=lambda _: new_peer(stun=None)
+                "desktop.peer.new_peer",
+                side_effect=lambda *a, **kw: new_peer(stun=None),
             ) as peer_factory,
+            patch.object(
+                host, "connect_viewer", wraps=host.connect_viewer
+            ) as negotiate,
             patch("aioice.ice.get_host_addresses", return_value=["127.0.0.1"]),
             patch("urllib.request.getproxies", return_value={}),
         ):
@@ -552,7 +594,17 @@ async def main(scenario):
             runner = asyncio.create_task(host.serve(device, profile, settings))
             try:
                 await viewer(browser, pipe, profile, device, scenario)
-                if scenario in FORCED:
+                if scenario in RETRY:
+                    assert peer_factory.call_count == 2
+                    offers = [
+                        call.args[2].splitlines() for call in negotiate.await_args_list
+                    ]
+                    assert ["a=x-fd-retry:1" in lines for lines in offers] == [
+                        True,
+                        False,
+                    ]
+                    assert all("a=x-fd-https:1" in lines for lines in offers)
+                else:
                     peer_factory.assert_not_called()
             finally:
                 runner.cancel()
@@ -565,6 +617,7 @@ if __name__ == "__main__":
     flags = parser.add_mutually_exclusive_group()
     for option in (
         "direct-failed",
+        "retry-success",
         "no-ice",
         "no-h264",
         "buffered",

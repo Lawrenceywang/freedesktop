@@ -117,7 +117,7 @@ async function findRoom(username, password) {
 
 class LoginExpired extends Error {}
 
-async function login(username, password, signal, resume) {
+async function login(username, password, signal, resume, expectedHost) {
   const { hosted, room } = resume || await findRoom(username, password)
   const id = { hosted, room, sid: hex(crypto.getRandomValues(new Uint8Array(16))) }
   const hello = await roundTrip(id, signal, 'H')
@@ -125,7 +125,7 @@ async function login(username, password, signal, resume) {
   if (!hello.startsWith('P')) throw Error('主机未就绪。')
   const bytes = binary(hello.slice(1))
   id.hostKey = hex(await crypto.subtle.digest('SHA-256', bytes.slice(16)))
-  if (resume && resume.hostKey !== id.hostKey) {
+  if ((resume && resume.hostKey !== id.hostKey) || (expectedHost && expectedHost !== id.hostKey)) {
     throw new LoginExpired('主机已重新启动共享，请重新登录。')
   }
   const publicKey = await crypto.subtle.importKey('spki', bytes.slice(16),

@@ -63,7 +63,7 @@ async function authenticate(s, username, password) {
   for (let attempt = 0; ; attempt++) {
     if (s.cancel.signal.aborted) throw new DOMException('已取消', 'AbortError')
     try {
-      return await login(username, password, s.cancel.signal, s.resume)
+      return await login(username, password, s.cancel.signal, s.resume, s.expectedHost)
     } catch (error) {
       if (!(error instanceof TypeError) || attempt >= 1 || s.cancel.signal.aborted) throw error
       status('登录连接中断，正在重新联系主机…')
@@ -82,6 +82,7 @@ async function connect(s, username, password) {
   const [id, level] = await Promise.all([authenticate(s, username, password), relayOnly ? null : decoderLevel()])
   const { hosted, room, hostKey } = id
   if (signal.aborted) return
+  s.expectedHost = hostKey
   // An authenticated login must leave time for ICE gathering and the answer.
   // The overall recovery limit remains active across reconnect attempts.
   clearTimeout(s.deadline)
@@ -107,10 +108,15 @@ async function connect(s, username, password) {
   function fallback() {
     if (signal.aborted || s.relay) return
     if (s.opened) return reconnect(s, 'WebRTC 已中断，请重新连接。')
+    if (!hosted && result?.retry === true && s.retryLogin && !s.directRetry) {
+      return s.retryLogin(true)
+    }
     if (!hosted && pc && answer && !s.relayReason) {
       s.relayReason = directFailure(offer, answer, pc.iceConnectionState)
     }
-    if (!hosted && !secret) return reconnect(s, '主机处于仅直连模式。' + (s.relayReason || failure))
+    if (!hosted && !secret) {
+      return reconnect(s, '主机处于仅直连模式。' + (s.relayReason || failure) + (s.iceSummary || ''))
+    }
     if (!secret) return reconnect(s, failure)
     s.relay = true
     s.relayReason ||= '未能建立 WebRTC 直连。'
@@ -134,9 +140,17 @@ async function connect(s, username, password) {
     })
   }
 
-  const servers = [{ urls: 'stun:stun.cloudflare.com:3478' }, ...id.ice]
+  const stun = ['stun:stun.cloudflare.com:3478']
+  if (!hosted) stun.push('stun:stun.l.google.com:19302')
+  if (s.directRetry) stun.reverse()
+  const servers = [{ urls: stun }, ...id.ice]
+  let localProfile
   async function makeOffer() {
     pc = s.pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle' })
+    const candidates = []
+    pc.onicecandidate = event => {
+      if (event.candidate?.type === 'srflx') candidates.push(event.candidate)
+    }
     const tr = pc.addTransceiver('video', { direction: 'recvonly' })
     const codecs = window.RTCRtpReceiver?.getCapabilities?.('video')?.codecs
     if (codecs && tr.setCodecPreferences) {
@@ -163,9 +177,10 @@ async function connect(s, username, password) {
     channel.onmessage = s.motion.onmessage = event => {
       if (!s.relay) receive(JSON.parse(event.data))
     }
-    status(servers.length > 1 ? '正在探测直连和 TURN 线路…' : '正在探测直连线路…')
+    status(id.ice.length ? '正在探测直连和 TURN 线路…' :
+      s.directRetry ? '第二次直连，正在重新获取网络地址…' : '正在探测直连线路…')
     await pc.setLocalDescription(await pc.createOffer())
-    await gather(pc, signal, servers.length > 1 ? 5500 : 3500)
+    await gather(pc, signal, id.ice.length || s.directRetry ? 5500 : 3500)
     if (signal.aborted) return
     // This protocol sends one offer. A STUN response that arrives after
     // exchange() would never reach the host.
@@ -175,11 +190,25 @@ async function connect(s, username, password) {
       if (signal.aborted) return
     }
     const sdp = pc.localDescription.sdp
+    pc.onicecandidate = null
+    localProfile = iceProfile(sdp, candidates)
+    if (localProfile.mapped && localProfile.mapping === 'unknown' && pc.getStats) {
+      // Run alongside signaling without making a working connection wait.
+      pc.getStats().then(report => {
+        if (!signal.aborted) localProfile.mapping = statsProfile(report).mapping
+      }).catch(() => {})
+    }
     if (!sdp.includes('a=candidate:')) {
       s.relayReason = '浏览器未找到 WebRTC 网络地址。'
       throw Error(s.relayReason)
     }
-    return offerWithLevel(sdp.trimEnd(), level) + '\r\n' + viewer + (hosted ? '' : 'a=x-fd-https:1\r\n')
+    let extensions = viewer
+    if (!hosted) {
+      extensions += 'a=x-fd-https:1\r\n'
+      if (s.directRetry) extensions += 'a=x-fd-retry:2\r\n'
+      else if (s.retryLogin) extensions += 'a=x-fd-retry:1\r\n'
+    }
+    return offerWithLevel(sdp.trimEnd(), level) + '\r\n' + extensions
   }
   let offer = { transport: 'https-v1', viewer }
   if (!relayOnly) {
@@ -204,15 +233,21 @@ async function connect(s, username, password) {
     if (relayOnly) throw Error('主机处于仅直连模式。请点下方的“改为优先直连”再登录。')
     throw Error('主机处于仅直连模式。' + s.relayReason)
   }
+  if (result?.error === 'negotiation') throw Error('Linux 未能完成 WebRTC 协商，请检查网络或更换浏览器。')
   if (!hosted && result?.relay) secret = binary(result.relay)
   const answer = typeof result === 'string' ? result : result.sdp
-  if (!answer) return fallback()
+  if (!answer) {
+    if (!relayOnly && typeof offer === 'string') s.relayReason = 'Linux 未能完成 WebRTC 协商。'
+    return fallback()
+  }
+  s.iceSummary = iceSummary(localProfile, iceProfile(answer))
   const relay = / typ relay /.test(offer + answer)
   if (hosted) failure = relay ? 'WebRTC 连接失败，请检查 TURN 端口和网络。' :
     '直连失败，专用站点未返回可用的 TURN 地址。'
-  status(relay ? '正在选择 WebRTC 线路…' : '正在建立 WebRTC 直连…')
+  status(relay ? '正在选择 WebRTC 线路…' : s.directRetry ? '正在第二次尝试直连…' : '正在建立 WebRTC 直连…')
   clearTimeout(s.deadline)
-  s.deadline = setTimeout(fallback, secret ? 6500 : 16000)
+  const wait = result?.retry ? 7000 : !secret ? 16000 : s.directRetry ? 11000 : 6500
+  s.deadline = setTimeout(fallback, wait)
   pc.onconnectionstatechange = () => {
     if (signal.aborted || s.relay) return
     if (pc.connectionState === 'failed') fallback()

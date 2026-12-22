@@ -162,6 +162,7 @@ function opened(s) {
   $('summary').textContent = '连接详情'
   for (const el of document.querySelectorAll('dd')) el.textContent = '—'
   $('path').textContent = s.relay ? 'HTTPS · ppng.io' : 'WebRTC'
+  $('iceInfo').textContent = s.iceSummary || ''
   $('probe').hidden = !!s.relay
   $('result').textContent = s.relay ? s.relayReason + '正在使用加密中继，操作延迟可能较高。' :
     '测量控制消息发出到视频标记显示的时间。左上角会短暂闪烁，不含应用处理时间。'
@@ -240,7 +241,7 @@ function reconnect(s, reason) {
   if (index >= backoff.length || Date.now() >= until) return finish(s, failed)
   const next = {
     cancel: new AbortController(), resume: s.resume, attempt: index + 1, until,
-    retryRelay: !!s.relay || !!s.retryRelay, relayReason: s.relayReason,
+    retryRelay: !!s.relay || !!s.retryRelay, relayReason: s.relayReason, iceSummary: s.iceSummary,
     native: s.native, preferredDisplay: s.pendingDisplay ?? s.display ?? s.preferredDisplay,
     wantsControl: !!s.wantsControl && !document.hidden
   }
@@ -280,33 +281,38 @@ function start() {
   beginLogin(username, password)
 }
 
-function beginLogin(username, password, previous) {
+function beginLogin(username, password, previous, directRetry = false) {
   const s = active = { cancel: new AbortController() }
   s.deadline = setTimeout(() => finish(s, '连接超时，请检查用户名、密码和主机状态。'), 38000)
   const attempt = () => connect(s, username, password).catch(error => {
     if (active === s && !s.cancel.signal.aborted) finish(s, connectionError(error, '连接主机'))
   })
   if (previous) {
+    s.expectedHost = previous.expectedHost
     s.retryRelay = previous.relay
-    s.relayReason = previous.relayReason
-    status('连接在建立时中断，正在重新联系主机…')
-    s.retry = setTimeout(attempt, 2200)
-    return
+    s.directRetry = directRetry || previous.directRetry
+    if (s.retryRelay) {
+      s.relayReason = previous.relayReason
+      s.iceSummary = previous.iceSummary
+    }
+    status(directRetry ? '首次直连未成功，正在重新探测线路…' : '连接在建立时中断，正在重新联系主机…')
+    s.retry = setTimeout(attempt, directRetry ? 1100 : 2200)
+    if (!directRetry) return
   }
-  // A failed offer or a closed video response can precede the very first
-  // ticket. Allow one fresh handshake, only until opened() or cancellation.
+  // One ICE retry and one transient transport retry before the first ticket.
+  // opened() and retire() both discard this callback.
   if (document.documentElement.dataset.signaling === 'public') {
-    s.retryLogin = () => {
+    s.retryLogin = (retryDirect = false) => {
       retire(s, false)
-      beginLogin(username, password, s)
+      beginLogin(username, password, s, retryDirect)
     }
   }
-  attempt()
+  if (!previous) attempt()
 }
 
 if (document.documentElement.dataset.signaling === 'public' && new URLSearchParams(location.search).get('relay') === '1') {
   const auto = document.createElement('a')
-  auto.href = '?v=0.2.5'
+  auto.href = '?v=0.2.6'
   auto.textContent = '改为优先直连'
   $('relayInfo').replaceChildren('仅用中继，已跳过直连 · ', auto)
 }

@@ -28,7 +28,10 @@ function describeRoute(stats) {
     const remote = stats.get(pair.remoteCandidateId)
     if (!local || !remote) continue
     const relay = [local, remote].find(x => x.candidateType === 'relay')
-    $('route').textContent = relay ? 'TURN ' + (relay.relayProtocol || '中继').toUpperCase() : '直连'
+    const addresses = [local, remote].map(c => iceLiteral(c.address) || iceLiteral(c.ip)).filter(Boolean)
+    const families = new Set(addresses.map(ip => ip.includes(':') ? 'IPv6' : 'IPv4'))
+    const direct = families.size === 1 ? '直连 · ' + [...families][0] : '直连'
+    $('route').textContent = relay ? 'TURN ' + (relay.relayProtocol || '中继').toUpperCase() : direct
     $('path').textContent = $('route').textContent
     $('network').textContent = ms(pair.currentRoundTripTime * 1000)
   }

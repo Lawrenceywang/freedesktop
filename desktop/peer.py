@@ -14,12 +14,14 @@ from aiortc import (
     RTCSessionDescription,
 )
 
+from aiortc.exceptions import OperationError
 from aiortc.sdp import parameters_from_sdp
 
+from .ice import Gathering, PRIMARY, wait_for_peer_checks
 from .session import Session
 from .video import Screen
 
-STUN = "stun:stun.cloudflare.com:3478"
+STUN = f"stun:{PRIMARY[0]}:{PRIMARY[1]}"
 
 
 def new_peer(servers=(), *, stun=STUN):
@@ -32,8 +34,11 @@ def new_peer(servers=(), *, stun=STUN):
                 credential=entry["credential"],
             )
         )
+    # Chrome puts candidates on the first BUNDLE media section only. With
+    # MAX_BUNDLE aiortc 1.15 overwrites them with the empty SCTP section.
+    # BALANCED lets setRemoteDescription merge onto the video transport.
     return RTCPeerConnection(
-        RTCConfiguration(iceServers=ice, bundlePolicy=RTCBundlePolicy.MAX_BUNDLE)
+        RTCConfiguration(iceServers=ice, bundlePolicy=RTCBundlePolicy.BALANCED)
     )
 
 
@@ -66,6 +71,7 @@ async def answer(
     connected=None,
     channels=None,
     revoke=None,
+    public=False,
 ):
     if direct and re.search(r"\btyp\s+relay\b", sdp, re.I):
         raise ValueError("仅直连模式不接受中继")
@@ -142,9 +148,15 @@ async def answer(
         ]
     )
     await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type="offer"))
-    await pc.setLocalDescription(await pc.createAnswer())
+    gathering = Gathering(retry="a=x-fd-retry:2" in sdp.splitlines())
+    gatherer = tx.sender.transport.transport.iceGatherer
+    wait_for_peer_checks(gatherer._connection)
+    with gathering.install(gatherer, public=public):
+        await pc.setLocalDescription(await pc.createAnswer())
     description = pc.localDescription.sdp
     screen.max_level = receiver_level(sdp, description)
+    if public:
+        description += f"a=x-fd-map:{gathering.mapping}\r\n"
     return description
 
 
@@ -171,6 +183,7 @@ async def share(
     connect_timeout=18,
     connected=None,
     revoke=None,
+    public=False,
 ):
     routes = [()] if direct else [servers]
     tcp = tcp_servers(servers) if not direct else []
@@ -184,20 +197,27 @@ async def share(
         channels = {}
         screen.on("ended", ended.set)
         try:
-            result = await asyncio.wait_for(
-                answer(
-                    pc,
-                    sdp,
-                    screen,
-                    session,
-                    ended,
-                    direct=direct,
-                    connected=connected,
-                    channels=channels,
-                    revoke=revoke,
-                ),
-                11,
+            negotiation = answer(
+                pc,
+                sdp,
+                screen,
+                session,
+                ended,
+                direct=direct,
+                connected=connected,
+                channels=channels,
+                revoke=revoke,
+                public=public,
             )
+            try:
+                result = await asyncio.wait_for(negotiation, 11)
+            except (asyncio.TimeoutError, OperationError):
+                # No answer has been sent yet. Let this client retry without
+                # terminating the desktop worker or retrying a live session.
+                if index + 1 < len(routes):
+                    continue
+                await reply(None)
+                return False
             if (
                 index + 1 < len(routes)
                 and " typ relay " not in result

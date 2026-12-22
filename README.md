@@ -1,18 +1,26 @@
-# freedesktop · 网页 0.2.5
+# freedesktop · 0.2.6
 
-[打开手机和 Windows 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.5) · [下载 Ubuntu 快连包](https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz)
+[打开手机和 Windows 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.6) · [下载 Ubuntu 快连包](https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz)
 
 Windows 和手机用浏览器控制已登录的 Linux Xorg 桌面。Linux 窗口显示本机 ID 和 6 位数字密码，网页上的**用户名就是本机 ID**。ID 和密码在重启后保留。一个 Linux 窗口同时接受一台控制端。
 
 ## 手机跨网络连接
 
-通常请打开[优先直连入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.5)。只有直连经常失败时才用[仅中继入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.5&relay=1)。后者的网址带有 `relay=1`，即使两端能直连也会跳过探测。点“改为优先直连”即可切回。手机无需填写 TURN 地址或设置端口转发。
+通常请打开[优先直连入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.6)。只有直连经常失败时才用[仅中继入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.6&relay=1)。后者的网址带有 `relay=1`，即使两端能直连也会跳过探测。点“改为优先直连”即可切回。手机无需填写 TURN 地址或设置端口转发。
 
-**网页 0.2.5 配合 Linux 快连 0.2.4 使用**。已运行 0.2.4 的主机无需重启。点击桌面顶部的往返时间或手机上的「中继」按钮，在连接详情中查看线路和转入中继的原因。
+**手机网页和 Linux 快连都更新到 0.2.6 后才能启用两轮直连**。升级主机后请关闭旧窗口并重新打开。登录后点桌面顶部的往返时间或波形按钮，查看实际选中的直连、TURN 或加密中继线路。浏览器提供地址族信息时，直连会标注 IPv4 或 IPv6。
 
-使用 `--direct` 时只尝试直连。如果失败，登录页会显示哪一端未提供 STUN 映射地址、两端有映射但直连检查未通过，或网络已连通但控制通道未打开。没有 STUN 映射仍可能通过局域网或 IPv6 直连。切换手机数据卡或 Wi-Fi 后，重新登录即可重新探测。
+公共网页首次直连失败时，两端会重新收集地址并再尝试一次，手机无需重新输入密码。第二轮使用新的 WebRTC 连接，调换 STUN 节点顺序，并给网络探测留出更长时间。未启用 H.264 或没有 WebRTC 候选时可直接走加密中继。专用站点继续使用站点配置的 ICE 服务。
 
-使用公共网页时先尝试 WebRTC 直连。如果连接未能建立，或浏览器没有可用的 ICE 地址或 H.264 解码器，双方会切换到 [Piping Server](https://github.com/nwtgck/piping-server) 的 ppng.io 公共实例。页面显示「加密中继」。中继需要双方都能访问 ppng.io，依赖该公共服务的可用性，可能有数百毫秒甚至更长延迟。使用 `--direct` 可以拒绝中继。专用站点保留自己的 TURN 配置，不能自动转到公共服务。
+只测试直连时，先关掉旧窗口，在 Linux 桌面终端运行以下命令，然后打开上面的优先直连入口。两次直连都失败时将停在登录页。重新从应用菜单启动可恢复默认的自动中继设置。仅直连模式仍使用 HTTPS 信令和 STUN 交换连接信息。
+
+```sh
+python3 ~/.local/share/freedesktop-quick/freedesktop-quick.pyz --direct
+```
+
+连接详情或失败提示会显示两端的地址映射情况。「映射随目标变化」表示同一个本地端口访问不同 STUN 节点时得到不同的映射。「多点映射一致」只适用于这次观测。浏览器隐藏本地端口或可比较的响应不足时，页面会标明未知。没有 STUN 映射仍可能通过局域网或 IPv6 直连。切换手机数据卡或 Wi-Fi 后，断开并重新登录即可重新探测。
+
+默认模式下直连失败后，双方会切换到 [Piping Server](https://github.com/nwtgck/piping-server) 的 ppng.io 公共实例。页面显示「加密中继」。中继需要双方都能访问 ppng.io，依赖该公共服务的可用性，可能有数百毫秒甚至更长延迟。使用 `--direct` 可以拒绝中继。专用站点保留自己的 TURN 配置，不能自动转到公共服务。
 
 ## 开始使用
 
@@ -32,9 +40,9 @@ Windows 和手机用浏览器控制已登录的 Linux Xorg 桌面。Linux 窗口
 | 使用方式 | 网页 | 网络条件 |
 | --- | --- | --- |
 | 专用公网服务，推荐 | 下方部署的 HTTPS 域名 | 两端主动向外建立连接。可通过 TURN 中继跨运营商、移动网络和部分受限网络 |
-| 公共信令 | [GitHub Pages 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.5)，也可在电脑本地打开下载的 `freedesktop.html` | WebRTC 优先，直连失败时通过 ppng.io 加密中继。手机不需流式上传或 WebCodecs |
+| 公共信令 | [GitHub Pages 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.6)，也可在电脑本地打开下载的 `freedesktop.html` | WebRTC 优先，直连失败时通过 ppng.io 加密中继。手机不需流式上传或 WebCodecs |
 
-没有配置专用服务时，Linux 窗口显示 GitHub Pages 地址。手机打开后应看到「连接 Linux 桌面 0.2.5」和用户名、密码两个输入框。如果仍看到旧版配对文件入口，请使用上方带版本号的链接。配置了专用服务后，改用 Linux 窗口显示的专用域名，公共网页无法连接专用服务上的设备。
+没有配置专用服务时，Linux 窗口显示 GitHub Pages 地址。手机打开后应看到「连接 Linux 桌面 0.2.6」和用户名、密码两个输入框。如果仍看到旧版配对文件入口，请使用上方带版本号的链接。配置了专用服务后，改用 Linux 窗口显示的专用域名，公共网页无法连接专用服务上的设备。
 
 ## 部署公网服务
 
@@ -53,6 +61,8 @@ docker compose up -d
 - 生产环境使用自己控制的站点和信令服务。网页代码和信令服务属于信任边界。六位数字的组合有限，请勿复用其他密码。个人设置以可读取的形式保存在仅本人可读写的 `~/.config/freedesktop/profile.json`，不要公开、同步或提交此文件和服务配置。
 
 ## 代理与直连
+
+公共模式会向 Cloudflare（`stun.cloudflare.com:3478`）和 Google（`stun.l.google.com:19302`）发送 STUN 地址探测。这些服务能看到请求的来源 IP 和端口，探测不传输密码、桌面或控制操作。主机会优先使用有默认路由的网卡，交错尝试 IPv6 和 IPv4。存在常规网络时，不使用已识别的 Clash 虚拟地址和容器网桥。保留普通 VPN 网卡候选。快连不会修改系统路由、防火墙或代理规则。
 
 系统代理和 TUN 影响本机的出站路径。即便进程已经走 DIRECT，运营商或路由器的 NAT 仍可能使对端无法连接。两端都要能访问公共信令服务。浏览器把公网地址误判为局域网时，可检查本机 DNS 是否将 ppng.io 解析为代理软件的虚拟 IP。
 
@@ -90,6 +100,7 @@ docker compose up -d
 - `desktop/window.py` 管理 GTK 主窗口和共享线程。`host.py` 负责登录、单个会话和清理。`desktop/access.py` 管理个人设置、一次性登录挑战和限速，连续五次密码错误暂停登录一分钟。
 - `desktop/signaling.py` 和 `server/broker.mjs` 在 HTTPS 上交换登录与连接信息。浏览器用主机当次公钥封装挑战、密码和随机会话密钥，凭据及 SDP 使用 AES-GCM 传送。专用服务为两端签发[限时 TURN 凭据](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf)。公共模式的信令地址由 ID 和密码派生，服务方能观察连接元数据。公共模式不适合敏感桌面。
 - `desktop/relay.py`、`desktop/relay_video.py` 和 `web/relay.js` 实现备用中继。每次登录使用独立的双向密钥，以 AES-GCM 和递增序号保护画面与控制批次，收到浏览器首帧确认后才允许控制。第三方可以观察 IP、时间、流量等元数据。信令服务和提供网页的站点仍须可信。
+- `desktop/ice.py` 和 `desktop/interfaces.py` 管理 Linux 端网卡选择、同一 UDP 端口上的多点 STUN 探测和迟到的连接检查。适配的 aiortc 和 aioice 版本固定在 `requirements.txt`。更换版本后需验证 BUNDLE 候选地址和两轮重试。
 - `desktop/peer.py` 建立 WebRTC，视频走 H.264/SRTP。控制消息走可靠有序数据通道，鼠标移动走无重传通道并丢弃迟到的位置。`desktop/video.py` 单线程采集编码，不排队补帧。`desktop/session.py` 和 `desktop/x11.py` 管理输入和按键释放。
 - `web/` 是浏览器源码。构建脚本生成单文件网页和公开包，无需 npm 打包。部署后重启 broker 以载入新网页。
 
@@ -106,11 +117,13 @@ python3 host.py
 `build_quick.py` 会同步生成 `freedesktop.html`、`docs/index.html`、`freedesktop-quick.pyz` 和 `dist/` 下的交付包。离线版可用 `python3 build.py wheels dist` 从 `wheels.sha256` 指定的 Ubuntu wheel 构建。
 
 ```sh
-python3 -m unittest -v test_access test_quick test_direct test_viewer test_relay test_relay_video
+python3 -m unittest -v test_access test_quick test_direct test_viewer test_relay test_relay_video test_ice test_interfaces
+node test_ice.mjs
 python3 -m pip install playwright
 python3 test_browser.py
 python3 test_relay_browser.py
 python3 test_relay_browser.py --direct-failed
+python3 test_relay_browser.py --retry-success
 python3 test_relay_browser.py --no-ice
 python3 test_relay_browser.py --no-h264
 python3 test_relay_browser.py --buffered

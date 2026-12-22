@@ -243,6 +243,24 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
             self.share.assert_awaited_once()
             self.fallback.assert_not_awaited()
 
+    async def test_direct_retry_negotiation(self):
+        first = OFFER + "a=x-fd-retry:1\r\n"
+        second = OFFER + "a=x-fd-retry:2\r\n"
+        for settings in (Settings(), Settings(direct=True)):
+            result = await self.negotiate(settings, first)
+            self.assertEqual(result, {"sdp": SDP, "retry": True})
+            self.fallback.assert_not_awaited()
+            result = await self.negotiate(settings, second)
+            if settings.direct:
+                self.assertEqual(result, SDP)
+                self.fallback.assert_not_awaited()
+            else:
+                self.assertIn("relay", result)
+                self.fallback.assert_awaited_once()
+        private = Settings("https://desk.example", "a" * 32)
+        self.assertEqual(await self.negotiate(private, first), SDP)
+        self.fallback.assert_not_awaited()
+
     async def test_connected_peer_does_not_fall_back_on_disconnect(self):
         reply = await self.negotiate(Settings(), OFFER, used=True)
         self.assertEqual(reply["sdp"], SDP)

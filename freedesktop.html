@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#10151e">
 <meta name="referrer" content="no-referrer">
-<title>freedesktop 0.2.5 · 远程桌面</title>
+<title>freedesktop 0.2.6 · 远程桌面</title>
 <style>* { box-sizing: border-box }
 :root {
   color-scheme: dark;
@@ -101,6 +101,8 @@ dt { color: var(--muted) }
 dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
 #probe { width: 100%; color: var(--blue) }
 #result { font-size: 13px; margin: 10px 0 0 }
+#iceInfo { font-size: 13px; line-height: 1.55; color: var(--muted); margin: 0 0 10px }
+#iceInfo:empty { display: none }
 #composer button { flex: none }
 @media (max-width: 1200px) {
   header strong, #bye span { display: none }
@@ -157,7 +159,7 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
 <main id="gate">
   <div class="brand"><svg><use href="#monitor"/></svg>freedesktop</div>
   <form id="join">
-    <h1>连接 Linux 桌面 <small>0.2.5</small></h1>
+    <h1>连接 Linux 桌面 <small>0.2.6</small></h1>
     <p id="status" role="status" aria-live="polite"></p>
     <label for="username">用户名</label>
     <input id="username" required autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="32" enterkeyhint="next" placeholder="Linux 端的 ID">
@@ -200,6 +202,7 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
         <dt>帧率 / 丢包</dt><dd id="loss">—</dd>
         <dt>画面</dt><dd id="pixels">—</dd>
       </dl>
+      <p id="iceInfo"></p>
       <button id="probe">测量画面回显</button>
       <p id="result" role="status">左上角会短暂闪烁。测量控制消息发出到视频标记显示的时间，不含软件响应。</p>
     </aside>
@@ -351,7 +354,7 @@ async function findRoom(username, password) {
 
 class LoginExpired extends Error {}
 
-async function login(username, password, signal, resume) {
+async function login(username, password, signal, resume, expectedHost) {
   const { hosted, room } = resume || await findRoom(username, password)
   const id = { hosted, room, sid: hex(crypto.getRandomValues(new Uint8Array(16))) }
   const hello = await roundTrip(id, signal, 'H')
@@ -359,7 +362,7 @@ async function login(username, password, signal, resume) {
   if (!hello.startsWith('P')) throw Error('主机未就绪。')
   const bytes = binary(hello.slice(1))
   id.hostKey = hex(await crypto.subtle.digest('SHA-256', bytes.slice(16)))
-  if (resume && resume.hostKey !== id.hostKey) {
+  if ((resume && resume.hostKey !== id.hostKey) || (expectedHost && expectedHost !== id.hostKey)) {
     throw new LoginExpired('主机已重新启动共享，请重新登录。')
   }
   const publicKey = await crypto.subtle.importKey('spki', bytes.slice(16),
@@ -678,6 +681,121 @@ async function runRelay(s, secret, receive) {
   }
 }
 
+// Keep addresses local to this analysis. Diagnostics expose only candidate
+// families and whether comparable STUN observations agree.
+function iceLiteral(value) {
+  if (typeof value !== 'string') return ''
+  const ip = value.toLowerCase().replace(/^\[(.*)\]$/, '$1')
+  if (ip.includes(':') && /^[\da-f:.]+$/.test(ip)) {
+    let canonical
+    try { canonical = new URL('http://[' + ip + ']/').hostname.slice(1, -1) } catch { return '' }
+    const mapped = canonical.match(/^::ffff:([\da-f]+):([\da-f]+)$/)
+    if (!mapped) return canonical === '::' ? '' : canonical
+    const [hi, lo] = mapped.slice(1).map(v => parseInt(v, 16))
+    return iceLiteral([hi >> 8, hi & 255, lo >> 8, lo & 255].join('.'))
+  }
+  const octets = ip.split('.')
+  if (octets.length !== 4 || octets.some(n => !/^(0|[1-9]\d{0,2})$/.test(n) || +n > 255)) return ''
+  return ip === '0.0.0.0' ? '' : ip
+}
+
+function iceUnicast(ip) {
+  if (!ip) return false
+  if (ip.includes(':')) return ip !== '::1' && !/^(fe[89ab]|ff)/.test(ip)
+  const [a, b] = ip.split('.').map(Number)
+  return a > 0 && a < 224 && a !== 127 && !(a === 169 && b === 254)
+}
+
+function icePort(number) {
+  return /^\d{1,5}$/.test(number) && +number > 0 && +number <= 65535 ? +number : 0
+}
+
+function stunTarget(url) {
+  const parts = /^stun(s?):(\[[\da-f:.]+\]|[a-z0-9._-]+)(?::(\d+))?(?:\?transport=(?:udp|tcp))?$/i.exec(url || '')
+  if (!parts) return ''
+  const host = parts[2].toLowerCase().replace(/\.$/, '')
+  const port = icePort(parts[3] || (parts[1] ? 5349 : 3478))
+  const name = host.startsWith('[') ? iceLiteral(host) : host
+  return name && port ? name + '/' + port : ''
+}
+
+function iceProfile(sdp, candidates = []) {
+  const profile = { v4: false, v6: false, mapped: false, mapping: 'unknown' }
+  const bases = new Map()
+  function observe(c) {
+    const line = typeof c.candidate === 'string' ? c.candidate.trim().replace(/^a=/, '') : ''
+    const fields = /^candidate:/i.test(line) ? line.split(/\s+/) : []
+    const type = c.type || (fields[6] === 'typ' && fields[7])
+    if (!['host', 'srflx', 'prflx'].includes(type)) return
+    const address = iceLiteral(c.address ?? fields[4])
+    const port = icePort(c.port ?? fields[5])
+    if (!iceUnicast(address) || !port) return
+    if (!address.includes(':')) profile.v4 = true
+    // Only global IPv6 candidates are useful for this WAN diagnostic.
+    else if (/^[23][\da-f]{3}:/.test(address)) profile.v6 = true
+    if (type !== 'srflx') return
+    profile.mapped = true
+
+    // SDP alone omits the STUN destination. A foundation, mid or number of
+    // candidates cannot establish that two different destinations were used.
+    const target = stunTarget(c.url)
+    if (!target) return
+    const ext = key => {
+      const index = fields.indexOf(key, 8)
+      return index >= 0 ? fields[index + 1] : undefined
+    }
+    const base = iceLiteral(c.relatedAddress ?? ext('raddr'))
+    const localPort = icePort(c.relatedPort ?? ext('rport'))
+    const protocol = (c.protocol || fields[2] || '').toLowerCase()
+    const component = String(c.component ?? fields[1]).replace(/^rtp$/, '1').replace(/^rtcp$/, '2')
+    if (!iceUnicast(base) || !localPort || base.includes(':') !== address.includes(':') ||
+        !['1', '2'].includes(component) || !['udp', 'tcp'].includes(protocol)) return
+    const key = [base, localPort, component, protocol, c.usernameFragment || ext('ufrag') || ''].join('/')
+    if (!bases.has(key)) bases.set(key, new Map())
+    const targets = bases.get(key)
+    const endpoint = address + '/' + port
+    // Ambiguous repeated observations of a single target cannot be used.
+    if (!targets.has(target)) targets.set(target, endpoint)
+    else if (targets.get(target) !== endpoint) targets.set(target, null)
+  }
+  const lines = typeof sdp === 'string' ? sdp.split(/\r?\n/) : []
+  for (const line of lines) {
+    if (/^(a=)?candidate:/i.test(line)) observe({ candidate: line })
+    const hint = /^a=x-fd-map:(varied|stable|unknown)$/.exec(line)
+    if (hint) profile.mapping = hint[1]
+  }
+  for (const candidate of candidates) if (candidate) observe(candidate)
+  for (const targets of bases.values()) {
+    const mapped = [...targets.values()].filter(Boolean)
+    if (mapped.length < 2) continue
+    if (new Set(mapped).size > 1) profile.mapping = 'varied'
+    else if (profile.mapping === 'unknown') profile.mapping = 'stable'
+  }
+  return profile
+}
+
+// Some browsers report the responding STUN server only through getStats().
+// Use only local candidates for this single BUNDLE transport with RTCP mux.
+function statsProfile(report) {
+  const observations = []
+  for (const item of report.values()) {
+    if (item.type !== 'local-candidate' || item.candidateType !== 'srflx') continue
+    observations.push({ ...item, address: item.address || item.ip, type: 'srflx', component: item.component ?? 1 })
+  }
+  return iceProfile('', observations)
+}
+
+function iceSummary(local, remote) {
+  const description = side => {
+    if (side.mapping === 'varied') return '映射随目标变化'
+    if (side.mapping === 'stable') return '多点映射一致'
+    return side.mapped ? '已获映射，变化未知' : '未见映射'
+  }
+  const v6 = local.v6 && remote.v6 ? '两端均有 IPv6 候选' :
+    local.v6 ? '仅浏览器有 IPv6 候选' : remote.v6 ? '仅 Linux 有 IPv6 候选' : '两端未见 IPv6 候选'
+  return '浏览器' + description(local) + '，Linux ' + description(remote) + '。' + v6 + '。'
+}
+
 function gather(pc, signal, timeout) {
   return new Promise(resolve => {
     const finish = () => {
@@ -743,7 +861,7 @@ async function authenticate(s, username, password) {
   for (let attempt = 0; ; attempt++) {
     if (s.cancel.signal.aborted) throw new DOMException('已取消', 'AbortError')
     try {
-      return await login(username, password, s.cancel.signal, s.resume)
+      return await login(username, password, s.cancel.signal, s.resume, s.expectedHost)
     } catch (error) {
       if (!(error instanceof TypeError) || attempt >= 1 || s.cancel.signal.aborted) throw error
       status('登录连接中断，正在重新联系主机…')
@@ -762,6 +880,7 @@ async function connect(s, username, password) {
   const [id, level] = await Promise.all([authenticate(s, username, password), relayOnly ? null : decoderLevel()])
   const { hosted, room, hostKey } = id
   if (signal.aborted) return
+  s.expectedHost = hostKey
   // An authenticated login must leave time for ICE gathering and the answer.
   // The overall recovery limit remains active across reconnect attempts.
   clearTimeout(s.deadline)
@@ -787,10 +906,15 @@ async function connect(s, username, password) {
   function fallback() {
     if (signal.aborted || s.relay) return
     if (s.opened) return reconnect(s, 'WebRTC 已中断，请重新连接。')
+    if (!hosted && result?.retry === true && s.retryLogin && !s.directRetry) {
+      return s.retryLogin(true)
+    }
     if (!hosted && pc && answer && !s.relayReason) {
       s.relayReason = directFailure(offer, answer, pc.iceConnectionState)
     }
-    if (!hosted && !secret) return reconnect(s, '主机处于仅直连模式。' + (s.relayReason || failure))
+    if (!hosted && !secret) {
+      return reconnect(s, '主机处于仅直连模式。' + (s.relayReason || failure) + (s.iceSummary || ''))
+    }
     if (!secret) return reconnect(s, failure)
     s.relay = true
     s.relayReason ||= '未能建立 WebRTC 直连。'
@@ -814,9 +938,17 @@ async function connect(s, username, password) {
     })
   }
 
-  const servers = [{ urls: 'stun:stun.cloudflare.com:3478' }, ...id.ice]
+  const stun = ['stun:stun.cloudflare.com:3478']
+  if (!hosted) stun.push('stun:stun.l.google.com:19302')
+  if (s.directRetry) stun.reverse()
+  const servers = [{ urls: stun }, ...id.ice]
+  let localProfile
   async function makeOffer() {
     pc = s.pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle' })
+    const candidates = []
+    pc.onicecandidate = event => {
+      if (event.candidate?.type === 'srflx') candidates.push(event.candidate)
+    }
     const tr = pc.addTransceiver('video', { direction: 'recvonly' })
     const codecs = window.RTCRtpReceiver?.getCapabilities?.('video')?.codecs
     if (codecs && tr.setCodecPreferences) {
@@ -843,9 +975,10 @@ async function connect(s, username, password) {
     channel.onmessage = s.motion.onmessage = event => {
       if (!s.relay) receive(JSON.parse(event.data))
     }
-    status(servers.length > 1 ? '正在探测直连和 TURN 线路…' : '正在探测直连线路…')
+    status(id.ice.length ? '正在探测直连和 TURN 线路…' :
+      s.directRetry ? '第二次直连，正在重新获取网络地址…' : '正在探测直连线路…')
     await pc.setLocalDescription(await pc.createOffer())
-    await gather(pc, signal, servers.length > 1 ? 5500 : 3500)
+    await gather(pc, signal, id.ice.length || s.directRetry ? 5500 : 3500)
     if (signal.aborted) return
     // This protocol sends one offer. A STUN response that arrives after
     // exchange() would never reach the host.
@@ -855,11 +988,25 @@ async function connect(s, username, password) {
       if (signal.aborted) return
     }
     const sdp = pc.localDescription.sdp
+    pc.onicecandidate = null
+    localProfile = iceProfile(sdp, candidates)
+    if (localProfile.mapped && localProfile.mapping === 'unknown' && pc.getStats) {
+      // Run alongside signaling without making a working connection wait.
+      pc.getStats().then(report => {
+        if (!signal.aborted) localProfile.mapping = statsProfile(report).mapping
+      }).catch(() => {})
+    }
     if (!sdp.includes('a=candidate:')) {
       s.relayReason = '浏览器未找到 WebRTC 网络地址。'
       throw Error(s.relayReason)
     }
-    return offerWithLevel(sdp.trimEnd(), level) + '\r\n' + viewer + (hosted ? '' : 'a=x-fd-https:1\r\n')
+    let extensions = viewer
+    if (!hosted) {
+      extensions += 'a=x-fd-https:1\r\n'
+      if (s.directRetry) extensions += 'a=x-fd-retry:2\r\n'
+      else if (s.retryLogin) extensions += 'a=x-fd-retry:1\r\n'
+    }
+    return offerWithLevel(sdp.trimEnd(), level) + '\r\n' + extensions
   }
   let offer = { transport: 'https-v1', viewer }
   if (!relayOnly) {
@@ -884,15 +1031,21 @@ async function connect(s, username, password) {
     if (relayOnly) throw Error('主机处于仅直连模式。请点下方的“改为优先直连”再登录。')
     throw Error('主机处于仅直连模式。' + s.relayReason)
   }
+  if (result?.error === 'negotiation') throw Error('Linux 未能完成 WebRTC 协商，请检查网络或更换浏览器。')
   if (!hosted && result?.relay) secret = binary(result.relay)
   const answer = typeof result === 'string' ? result : result.sdp
-  if (!answer) return fallback()
+  if (!answer) {
+    if (!relayOnly && typeof offer === 'string') s.relayReason = 'Linux 未能完成 WebRTC 协商。'
+    return fallback()
+  }
+  s.iceSummary = iceSummary(localProfile, iceProfile(answer))
   const relay = / typ relay /.test(offer + answer)
   if (hosted) failure = relay ? 'WebRTC 连接失败，请检查 TURN 端口和网络。' :
     '直连失败，专用站点未返回可用的 TURN 地址。'
-  status(relay ? '正在选择 WebRTC 线路…' : '正在建立 WebRTC 直连…')
+  status(relay ? '正在选择 WebRTC 线路…' : s.directRetry ? '正在第二次尝试直连…' : '正在建立 WebRTC 直连…')
   clearTimeout(s.deadline)
-  s.deadline = setTimeout(fallback, secret ? 6500 : 16000)
+  const wait = result?.retry ? 7000 : !secret ? 16000 : s.directRetry ? 11000 : 6500
+  s.deadline = setTimeout(fallback, wait)
   pc.onconnectionstatechange = () => {
     if (signal.aborted || s.relay) return
     if (pc.connectionState === 'failed') fallback()
@@ -1147,7 +1300,10 @@ function describeRoute(stats) {
     const remote = stats.get(pair.remoteCandidateId)
     if (!local || !remote) continue
     const relay = [local, remote].find(x => x.candidateType === 'relay')
-    $('route').textContent = relay ? 'TURN ' + (relay.relayProtocol || '中继').toUpperCase() : '直连'
+    const addresses = [local, remote].map(c => iceLiteral(c.address) || iceLiteral(c.ip)).filter(Boolean)
+    const families = new Set(addresses.map(ip => ip.includes(':') ? 'IPv6' : 'IPv4'))
+    const direct = families.size === 1 ? '直连 · ' + [...families][0] : '直连'
+    $('route').textContent = relay ? 'TURN ' + (relay.relayProtocol || '中继').toUpperCase() : direct
     $('path').textContent = $('route').textContent
     $('network').textContent = ms(pair.currentRoundTripTime * 1000)
   }
@@ -1555,6 +1711,7 @@ function opened(s) {
   $('summary').textContent = '连接详情'
   for (const el of document.querySelectorAll('dd')) el.textContent = '—'
   $('path').textContent = s.relay ? 'HTTPS · ppng.io' : 'WebRTC'
+  $('iceInfo').textContent = s.iceSummary || ''
   $('probe').hidden = !!s.relay
   $('result').textContent = s.relay ? s.relayReason + '正在使用加密中继，操作延迟可能较高。' :
     '测量控制消息发出到视频标记显示的时间。左上角会短暂闪烁，不含应用处理时间。'
@@ -1633,7 +1790,7 @@ function reconnect(s, reason) {
   if (index >= backoff.length || Date.now() >= until) return finish(s, failed)
   const next = {
     cancel: new AbortController(), resume: s.resume, attempt: index + 1, until,
-    retryRelay: !!s.relay || !!s.retryRelay, relayReason: s.relayReason,
+    retryRelay: !!s.relay || !!s.retryRelay, relayReason: s.relayReason, iceSummary: s.iceSummary,
     native: s.native, preferredDisplay: s.pendingDisplay ?? s.display ?? s.preferredDisplay,
     wantsControl: !!s.wantsControl && !document.hidden
   }
@@ -1673,33 +1830,38 @@ function start() {
   beginLogin(username, password)
 }
 
-function beginLogin(username, password, previous) {
+function beginLogin(username, password, previous, directRetry = false) {
   const s = active = { cancel: new AbortController() }
   s.deadline = setTimeout(() => finish(s, '连接超时，请检查用户名、密码和主机状态。'), 38000)
   const attempt = () => connect(s, username, password).catch(error => {
     if (active === s && !s.cancel.signal.aborted) finish(s, connectionError(error, '连接主机'))
   })
   if (previous) {
+    s.expectedHost = previous.expectedHost
     s.retryRelay = previous.relay
-    s.relayReason = previous.relayReason
-    status('连接在建立时中断，正在重新联系主机…')
-    s.retry = setTimeout(attempt, 2200)
-    return
+    s.directRetry = directRetry || previous.directRetry
+    if (s.retryRelay) {
+      s.relayReason = previous.relayReason
+      s.iceSummary = previous.iceSummary
+    }
+    status(directRetry ? '首次直连未成功，正在重新探测线路…' : '连接在建立时中断，正在重新联系主机…')
+    s.retry = setTimeout(attempt, directRetry ? 1100 : 2200)
+    if (!directRetry) return
   }
-  // A failed offer or a closed video response can precede the very first
-  // ticket. Allow one fresh handshake, only until opened() or cancellation.
+  // One ICE retry and one transient transport retry before the first ticket.
+  // opened() and retire() both discard this callback.
   if (document.documentElement.dataset.signaling === 'public') {
-    s.retryLogin = () => {
+    s.retryLogin = (retryDirect = false) => {
       retire(s, false)
-      beginLogin(username, password, s)
+      beginLogin(username, password, s, retryDirect)
     }
   }
-  attempt()
+  if (!previous) attempt()
 }
 
 if (document.documentElement.dataset.signaling === 'public' && new URLSearchParams(location.search).get('relay') === '1') {
   const auto = document.createElement('a')
-  auto.href = '?v=0.2.5'
+  auto.href = '?v=0.2.6'
   auto.textContent = '改为优先直连'
   $('relayInfo').replaceChildren('仅用中继，已跳过直连 · ', auto)
 }
