@@ -2,7 +2,8 @@
 
 The default case drops the WebRTC answer. Pass --no-ice or --no-h264 to
 simulate missing capabilities, --buffered to hold small downstream updates
-for 16 KiB, or --relay-only to test an explicit ?relay=1 connection.
+for 16 KiB, --relay-only to test an explicit ?relay=1 connection, or
+--slow-control to delay hello and suppress the first control POST receipt.
 """
 
 import argparse
@@ -32,8 +33,10 @@ HEADERS = (
 class LoopbackPipe:
     """Pair GET and POST in either order, optionally delaying small video chunks."""
 
-    def __init__(self, profile, *, buffered=False):
+    def __init__(self, profile, *, buffered=False, slow_control=False):
         self.buffered = buffered
+        self.slow_control = slow_control
+        self.withheld = 0
         self.inbox = "/fd-remote2-" + room(profile.username, profile.password)
         self.messages = []
         self.receivers = defaultdict(asyncio.Queue)
@@ -77,6 +80,16 @@ class LoopbackPipe:
                 finally:
                     if not done.done():
                         done.set_result(None)
+                if (
+                    self.slow_control
+                    and path.startswith("/fd3-")
+                    and path.endswith("-1")
+                ):
+                    # The host has received the body. Never return a receipt:
+                    # the browser must cancel this POST on encrypted confirmation.
+                    self.withheld += 1
+                    await reader.read()
+                    return
                 receipt = b"Sent successfully"
             else:
                 assert method == "OPTIONS"
@@ -176,10 +189,27 @@ SIMULATE = r"""
     window.streamUpload = false
     window.dropped = 0
     const fetchLocal = window.fetch.bind(window)
+    if (scenario === 'slow-control') {
+      window.slow = { hello: 0, held: 0, delay: 0, appliedAt: null, abortedAt: null }
+      // Timestamp the first authenticated video header that acknowledges POST 1.
+      // Do not change the decrypted metadata or the application's delivery logic.
+      const parse = JSON.parse
+      JSON.parse = (...args) => {
+        const data = parse(...args)
+        if (Array.isArray(data) && Array.isArray(data[4]) &&
+            Number.isSafeInteger(data[5]) && data[5] >= 1) {
+          slow.appliedAt ??= performance.now()
+        }
+        return data
+      }
+    }
     window.fetch = (url, options) => {
       if (options?.body instanceof ReadableStream || options?.duplex === 'half') {
         window.streamUpload = true
         throw Error('Streaming browser uploads unavailable')
+      }
+      if (scenario === 'aborted' && options.method === 'POST' && url.includes('/fd3-')) {
+        return Promise.reject(new DOMException('signal is aborted without reason', 'AbortError'))
       }
       if (scenario === 'buffered' && options.method === 'POST' && url.includes('/fd3-')) {
         if (url.endsWith('-1') && window.dropped === 0) {
@@ -189,6 +219,32 @@ SIMULATE = r"""
         if (url.endsWith('-2') && window.dropped === 1) {
           window.dropped++
           return fetchLocal(url, options).then(() => {throw TypeError('reply lost after delivery')})
+        }
+      }
+      if (scenario === 'slow-control' && options.method === 'POST' && url.includes('/fd3-')) {
+        const { signal } = options
+        if (url.endsWith('-0')) {
+          slow.hello++
+          const start = performance.now()
+          return new Promise((resolve, reject) => {
+            const cancel = () => {
+              clearTimeout(timer)
+              reject(new DOMException('signal is aborted without reason', 'AbortError'))
+            }
+            const timer = setTimeout(() => {
+              signal.removeEventListener('abort', cancel)
+              slow.delay = performance.now() - start
+              resolve(fetchLocal(url, options))
+            }, 5100)
+            if (signal.aborted) cancel()
+            else signal.addEventListener('abort', cancel, {once: true})
+          })
+        }
+        if (url.endsWith('-1')) {
+          slow.held++
+          signal.addEventListener('abort', () => {
+            slow.abortedAt ??= performance.now()
+          }, {once: true})
         }
       }
       return fetchLocal(url, options)
@@ -223,7 +279,8 @@ async def viewer(browser, pipe, profile, device, scenario):
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     html = (Path(__file__).parent / "docs/index.html").read_text(encoding="utf8")
-    entry = pipe.base + ("?relay=1" if scenario == "relay-only" else "")
+    forced = scenario in ("relay-only", "slow-control", "aborted")
+    entry = pipe.base + ("?relay=1" if forced else "")
 
     async def local_only(route):
         if route.request.url == entry:
@@ -247,6 +304,13 @@ async def viewer(browser, pipe, profile, device, scenario):
                     c => c.mimeType.toLowerCase() === 'video/h264')""")
         await page.fill("#username", profile.username)
         await page.fill("#password", profile.password)
+        if scenario == "aborted":
+            await expect(page.locator("#status")).to_contain_text("中继握手超时")
+            assert await page.evaluate("active === null")
+            assert "aborted" not in await page.inner_text("body")
+            device.apply.assert_not_called()
+            print("PASS aborted relay request reports a handshake timeout")
+            return
         canvas = page.locator("#relayScreen")
         await expect(canvas).to_be_visible(timeout=20000)
         await expect(page.locator("#route")).to_contain_text("中继")
@@ -254,6 +318,18 @@ async def viewer(browser, pipe, profile, device, scenario):
             assert await page.evaluate("window.answerDropped === true")
             assert pipe.messages[:3] == ["H", "L", "O"], pipe.messages
         await expect_frame(page, 2)
+        if scenario == "slow-control":
+            for _ in range(60):
+                slow = await page.evaluate("window.slow")
+                if slow["abortedAt"] is not None:
+                    break
+                await asyncio.sleep(0.05)
+            assert slow["hello"] == 1 and slow["delay"] >= 5000, slow
+            assert slow["held"] == pipe.withheld == 1, slow
+            assert slow["appliedAt"] is not None and slow["abortedAt"] is not None, slow
+            assert 0 <= slow["abortedAt"] - slow["appliedAt"] < 1500, slow
+            await expect(page.locator("#gate")).to_be_hidden()
+            await expect(canvas).to_be_visible()
         if scenario == "buffered":
             # The first picture alone cannot prove that small authenticated
             # replies still arrive once the desktop has become static.
@@ -288,10 +364,15 @@ async def viewer(browser, pipe, profile, device, scenario):
         expected = [("down", 1280), ("up", 1280)] if scenario == "buffered" else []
         assert clicks == expected + [("down", 0), ("up", 0)], clicks
         assert pipe.chunks >= 2 and not await page.evaluate("window.streamUpload")
+        if scenario == "slow-control":
+            # Outlast both retry backoffs before checking for duplicate requests.
+            await page.wait_for_timeout(1100)
+            slow = await page.evaluate("window.slow")
+            assert slow["hello"] == slow["held"] == 1, slow
         await page.tap("#bye")
         await expect(page.locator("#gate")).to_be_visible()
         assert await page.evaluate("active === null")
-        if scenario == "relay-only":
+        if forced:
             assert await page.evaluate("window.peerCount === 0")
             assert pipe.messages == ["H", "L", "O"], pipe.messages
         assert not errors and not pipe.errors, (errors, pipe.errors)
@@ -314,7 +395,11 @@ async def main(scenario):
         return screen
 
     async with (
-        LoopbackPipe(profile, buffered=scenario == "buffered") as pipe,
+        LoopbackPipe(
+            profile,
+            buffered=scenario == "buffered",
+            slow_control=scenario == "slow-control",
+        ) as pipe,
         async_playwright() as pw,
     ):
         browser = await pw.chromium.launch(
@@ -343,7 +428,7 @@ async def main(scenario):
             runner = asyncio.create_task(host.serve(device, profile, Settings()))
             try:
                 await viewer(browser, pipe, profile, device, scenario)
-                if scenario == "relay-only":
+                if scenario in ("relay-only", "slow-control", "aborted"):
                     peer_factory.assert_not_called()
             finally:
                 runner.cancel()
@@ -354,7 +439,14 @@ async def main(scenario):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     flags = parser.add_mutually_exclusive_group()
-    for option in ("no-ice", "no-h264", "buffered", "relay-only"):
+    for option in (
+        "no-ice",
+        "no-h264",
+        "buffered",
+        "relay-only",
+        "slow-control",
+        "aborted",
+    ):
         flags.add_argument(
             "--" + option, dest="scenario", action="store_const", const=option
         )

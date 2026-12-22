@@ -83,7 +83,20 @@ async function runRelay(s, secret, receive) {
   let nextPost = 0, inFlight = 0, buffered = 0, lastDrawn = -1, lastAck = -1, ackTimer, ackDue = false
   const queue = []
   const uploads = new Set()
+  const transfers = new Map()
   let applied = -1
+
+  function confirm(index) {
+    if (!Number.isSafeInteger(index) || index <= applied || index >= nextPost) return
+    applied = index
+    s.relayReplyAt = performance.now()
+    // The authenticated host response is enough. A missing HTTP receipt
+    // must not occupy an upload slot or cause another POST to the same URI.
+    for (const [seq, transfer] of transfers) {
+      if (seq <= index) transfer.abort()
+    }
+  }
+
   const channel = s.channel = {
     readyState: 'connecting',
     get bufferedAmount() { return buffered },
@@ -107,13 +120,17 @@ async function runRelay(s, secret, receive) {
   async function deliver(index, body) {
     // The host consumes each numbered endpoint once. Reuse the same sealed
     // bytes on a transient transport error, never a new input sequence.
-    for (let attempt = 0; attempt < 3; attempt++) {
+    // The Linux end can still be waiting up to eight seconds for ICE when
+    // the browser has already fallen back. Keep the first rendezvous alive.
+    const waits = index === 0 ? [16000, 5000, 2000] : [7000, 5000, 3500]
+    for (const [attempt, wait] of waits.entries()) {
       check()
       if (applied >= index) return
       const transfer = new AbortController()
+      transfers.set(index, transfer)
       const cancel = () => transfer.abort()
       signal.addEventListener('abort', cancel, { once: true })
-      const timeout = setTimeout(cancel, 4000)
+      const timeout = setTimeout(cancel, wait)
       try {
         const receipt = await request(up.url + '-' + index, transfer.signal, body)
         if (receipt.includes('Sent successfully')) return
@@ -121,9 +138,12 @@ async function runRelay(s, secret, receive) {
       } catch (error) {
         check()
         if (applied >= index) return
-        if (attempt === 2 || s.leaving) throw error
+        if (attempt === waits.length - 1 || s.leaving) {
+          throw Error(connectionError(error, index === 0 ? '中继握手' : '中继控制请求'))
+        }
         await new Promise(resolve => setTimeout(resolve, 300 * (attempt + 1)))
       } finally {
+        transfers.delete(index)
         clearTimeout(timeout)
         signal.removeEventListener('abort', cancel)
       }
@@ -202,6 +222,10 @@ async function runRelay(s, secret, receive) {
           events.length + pending.length > 256 || !events.every(Array.isArray)) {
         throw Error('中继画面信息无效。')
       }
+      // Even older hosts start their authenticated download only after
+      // consuming hello. More recent hosts echo the last processed batch.
+      confirm(0)
+      confirm(confirmed)
       pending.push(...events)
       const jpeg = new Uint8Array(data, size + 2)
       const initial = lastDrawn < 0
@@ -233,10 +257,6 @@ async function runRelay(s, secret, receive) {
         lastDrawn = index
       }
       s.lastRelayFrame = performance.now()
-      if (Number.isSafeInteger(confirmed) && confirmed > applied && confirmed < nextPost) {
-        applied = confirmed
-        s.relayReplyAt = s.lastRelayFrame
-      }
       for (const event of pending) {
         check()
         receive(event)

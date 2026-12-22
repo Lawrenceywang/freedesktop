@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#10151e">
 <meta name="referrer" content="no-referrer">
-<title>freedesktop 0.2.2 · 远程桌面</title>
+<title>freedesktop 0.2.3 · 远程桌面</title>
 <style>* { box-sizing: border-box }
 :root {
   color-scheme: dark;
@@ -50,6 +50,7 @@ p { margin: 6px 0 22px; font-size: 14px; color: var(--muted); overflow-wrap: any
 label { display: block; font-size: 14px; margin-bottom: 7px }
 #join button { width: 100%; min-height: 48px; margin-top: 14px }
 #relayInfo { font-size: 12px; margin: 12px 0 0; text-align: center }
+#relayInfo a { color: var(--blue); text-underline-offset: 3px }
 [data-signaling="hosted"] #relayInfo { display: none }
 #status { margin: 14px 0 0; color: var(--mint) }
 #status:empty { display: none }
@@ -149,14 +150,14 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
 <main id="gate">
   <div class="brand"><svg><use href="#monitor"/></svg>freedesktop</div>
   <form id="join">
-    <h1>连接 Linux 桌面 <small>0.2.2</small></h1>
+    <h1>连接 Linux 桌面 <small>0.2.3</small></h1>
     <label for="username">用户名</label>
     <input id="username" required autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="32" enterkeyhint="next" placeholder="Linux 端的 ID" autofocus>
     <label for="password">密码</label>
     <input id="password" type="password" required autocomplete="current-password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" enterkeyhint="go" placeholder="6 位数字密码">
     <button id="go" class="primary">连接桌面 <svg><use href="#arrow"/></svg></button>
     <button type="button" id="cancel" hidden>取消连接</button>
-    <p id="relayInfo">直连失败时自动通过 ppng.io 加密中继</p>
+    <p id="relayInfo">优先直连，失败后自动通过 ppng.io 加密中继</p>
     <p id="status" role="status" aria-live="polite"></p>
   </form>
 </main>
@@ -249,6 +250,14 @@ async function unseal(id, wire, direction) {
   return obj.data
 }
 
+function connectionError(error, stage) {
+  if (error?.name === 'AbortError' || error?.name === 'TimeoutError') {
+    return stage + '超时，请检查手机网络并重试。'
+  }
+  if (error instanceof TypeError) return stage + '中断，请检查网络并重试。'
+  return error?.message || stage + '失败，请重试。'
+}
+
 async function request(url, signal, body) {
   const response = await fetch(url, {
     method: body ? 'POST' : 'GET', body, signal,
@@ -290,9 +299,24 @@ async function roundTrip(id, signal, kind, body = '') {
     }
   }
   const pipe = PIPE_BASE + 'fd-remote2-'
-  const receipt = await request(pipe + id.room, signal, wire)
-  if (!receipt.includes('Sent successfully')) throw Error('请检查用户名和主机状态。')
-  return request(pipe + kind + '-' + id.sid, signal)
+  // The reply URL is unique to this exchange. Start listening immediately
+  // instead of making the host wait for a second mobile HTTP round trip.
+  if (signal.aborted) throw new DOMException('已取消', 'AbortError')
+  const pair = new AbortController()
+  const cancel = () => pair.abort()
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const [, reply] = await Promise.all([
+      request(pipe + id.room, pair.signal, wire).then(receipt => {
+        if (!receipt.includes('Sent successfully')) throw Error('请检查用户名和主机状态。')
+      }),
+      request(pipe + kind + '-' + id.sid, pair.signal)
+    ])
+    return reply
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    pair.abort()
+  }
 }
 
 async function findRoom(username, password) {
@@ -430,7 +454,20 @@ async function runRelay(s, secret, receive) {
   let nextPost = 0, inFlight = 0, buffered = 0, lastDrawn = -1, lastAck = -1, ackTimer, ackDue = false
   const queue = []
   const uploads = new Set()
+  const transfers = new Map()
   let applied = -1
+
+  function confirm(index) {
+    if (!Number.isSafeInteger(index) || index <= applied || index >= nextPost) return
+    applied = index
+    s.relayReplyAt = performance.now()
+    // The authenticated host response is enough. A missing HTTP receipt
+    // must not occupy an upload slot or cause another POST to the same URI.
+    for (const [seq, transfer] of transfers) {
+      if (seq <= index) transfer.abort()
+    }
+  }
+
   const channel = s.channel = {
     readyState: 'connecting',
     get bufferedAmount() { return buffered },
@@ -454,13 +491,17 @@ async function runRelay(s, secret, receive) {
   async function deliver(index, body) {
     // The host consumes each numbered endpoint once. Reuse the same sealed
     // bytes on a transient transport error, never a new input sequence.
-    for (let attempt = 0; attempt < 3; attempt++) {
+    // The Linux end can still be waiting up to eight seconds for ICE when
+    // the browser has already fallen back. Keep the first rendezvous alive.
+    const waits = index === 0 ? [16000, 5000, 2000] : [7000, 5000, 3500]
+    for (const [attempt, wait] of waits.entries()) {
       check()
       if (applied >= index) return
       const transfer = new AbortController()
+      transfers.set(index, transfer)
       const cancel = () => transfer.abort()
       signal.addEventListener('abort', cancel, { once: true })
-      const timeout = setTimeout(cancel, 4000)
+      const timeout = setTimeout(cancel, wait)
       try {
         const receipt = await request(up.url + '-' + index, transfer.signal, body)
         if (receipt.includes('Sent successfully')) return
@@ -468,9 +509,12 @@ async function runRelay(s, secret, receive) {
       } catch (error) {
         check()
         if (applied >= index) return
-        if (attempt === 2 || s.leaving) throw error
+        if (attempt === waits.length - 1 || s.leaving) {
+          throw Error(connectionError(error, index === 0 ? '中继握手' : '中继控制请求'))
+        }
         await new Promise(resolve => setTimeout(resolve, 300 * (attempt + 1)))
       } finally {
+        transfers.delete(index)
         clearTimeout(timeout)
         signal.removeEventListener('abort', cancel)
       }
@@ -549,6 +593,10 @@ async function runRelay(s, secret, receive) {
           events.length + pending.length > 256 || !events.every(Array.isArray)) {
         throw Error('中继画面信息无效。')
       }
+      // Even older hosts start their authenticated download only after
+      // consuming hello. More recent hosts echo the last processed batch.
+      confirm(0)
+      confirm(confirmed)
       pending.push(...events)
       const jpeg = new Uint8Array(data, size + 2)
       const initial = lastDrawn < 0
@@ -580,10 +628,6 @@ async function runRelay(s, secret, receive) {
         lastDrawn = index
       }
       s.lastRelayFrame = performance.now()
-      if (Number.isSafeInteger(confirmed) && confirmed > applied && confirmed < nextPost) {
-        applied = confirmed
-        s.relayReplyAt = s.lastRelayFrame
-      }
       for (const event of pending) {
         check()
         receive(event)
@@ -675,6 +719,10 @@ async function connect(s, username, password) {
   const [id, level] = await Promise.all([authenticate(s, username, password), relayOnly ? null : decoderLevel()])
   const { hosted, room, hostKey } = id
   if (signal.aborted) return
+  // An authenticated login must leave time for ICE gathering and the answer.
+  // The overall recovery limit remains active across reconnect attempts.
+  clearTimeout(s.deadline)
+  s.deadline = setTimeout(() => reconnect(s, '登录成功，但主机应答超时，请检查网络。'), 30000)
   const viewer = markViewer(s)
   function receive(data) {
     if (signal.aborted) return
@@ -708,8 +756,7 @@ async function connect(s, username, password) {
     status('正在切换到加密中继 ppng.io，延迟可能较高…')
     s.deadline = setTimeout(() => reconnect(s, '中继超时，请检查两端到 ppng.io 的连接。'), 25000)
     runRelay(s, secret, receive).catch(error => {
-      if (!signal.aborted) reconnect(s, error instanceof TypeError ?
-        '中继连接中断，请检查两端到 ppng.io 的连接。' : error.message)
+      if (active === s && !signal.aborted) reconnect(s, connectionError(error, '中继连接'))
     })
   }
 
@@ -1521,12 +1568,15 @@ function start() {
   status('正在联系 Linux 主机…')
   s.deadline = setTimeout(() => finish(s, '连接超时，请检查用户名、密码和主机状态。'), 38000)
   connect(s, username, password).catch(error => {
-    finish(s, error instanceof TypeError ? '无法连接信令服务，请检查网络。' : error.message)
+    if (active === s && !s.cancel.signal.aborted) finish(s, connectionError(error, '连接主机'))
   })
 }
 
 if (document.documentElement.dataset.signaling === 'public' && new URLSearchParams(location.search).get('relay') === '1') {
-  $('relayInfo').textContent = '本次直接使用 ppng.io 加密中继'
+  const auto = document.createElement('a')
+  auto.href = '?v=0.2.3'
+  auto.textContent = '改为优先直连'
+  $('relayInfo').replaceChildren('仅用中继，已跳过直连 · ', auto)
 }
 $('password').oninput = () => {
   if (!active && $('username').value.trim() && /^[0-9]{6}$/.test($('password').value)) $('join').requestSubmit()

@@ -364,13 +364,18 @@ async def public_login(browser, profile):
     try:
         await page.expose_function("mockPipe", reply)
         await page.add_init_script("""
-            let reply
+            let reply, listening
             window.fetch = async (url, options) => {
               if (options.method === 'POST') {
-                reply = await window.mockPipe(url, options.body)
+                reply = window.mockPipe(url, options.body)
+                await new Promise((resolve, reject) => {
+                  const timer = setTimeout(() => reject(Error('No concurrent reply reader')), 1500)
+                  listening = () => { clearTimeout(timer); resolve() }
+                })
                 return new Response('Sent successfully')
               }
-              return new Response(reply)
+              listening()
+              return new Response(await reply)
             }
         """)
         await page.goto(Path(__file__).with_name("freedesktop.html").resolve().as_uri())

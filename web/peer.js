@@ -68,6 +68,10 @@ async function connect(s, username, password) {
   const [id, level] = await Promise.all([authenticate(s, username, password), relayOnly ? null : decoderLevel()])
   const { hosted, room, hostKey } = id
   if (signal.aborted) return
+  // An authenticated login must leave time for ICE gathering and the answer.
+  // The overall recovery limit remains active across reconnect attempts.
+  clearTimeout(s.deadline)
+  s.deadline = setTimeout(() => reconnect(s, '登录成功，但主机应答超时，请检查网络。'), 30000)
   const viewer = markViewer(s)
   function receive(data) {
     if (signal.aborted) return
@@ -101,8 +105,7 @@ async function connect(s, username, password) {
     status('正在切换到加密中继 ppng.io，延迟可能较高…')
     s.deadline = setTimeout(() => reconnect(s, '中继超时，请检查两端到 ppng.io 的连接。'), 25000)
     runRelay(s, secret, receive).catch(error => {
-      if (!signal.aborted) reconnect(s, error instanceof TypeError ?
-        '中继连接中断，请检查两端到 ppng.io 的连接。' : error.message)
+      if (active === s && !signal.aborted) reconnect(s, connectionError(error, '中继连接'))
     })
   }
 

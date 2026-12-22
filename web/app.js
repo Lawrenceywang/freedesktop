@@ -252,12 +252,15 @@ function start() {
   status('正在联系 Linux 主机…')
   s.deadline = setTimeout(() => finish(s, '连接超时，请检查用户名、密码和主机状态。'), 38000)
   connect(s, username, password).catch(error => {
-    finish(s, error instanceof TypeError ? '无法连接信令服务，请检查网络。' : error.message)
+    if (active === s && !s.cancel.signal.aborted) finish(s, connectionError(error, '连接主机'))
   })
 }
 
 if (document.documentElement.dataset.signaling === 'public' && new URLSearchParams(location.search).get('relay') === '1') {
-  $('relayInfo').textContent = '本次直接使用 ppng.io 加密中继'
+  const auto = document.createElement('a')
+  auto.href = '?v=0.2.3'
+  auto.textContent = '改为优先直连'
+  $('relayInfo').replaceChildren('仅用中继，已跳过直连 · ', auto)
 }
 $('password').oninput = () => {
   if (!active && $('username').value.trim() && /^[0-9]{6}$/.test($('password').value)) $('join').requestSubmit()

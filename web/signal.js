@@ -31,6 +31,14 @@ async function unseal(id, wire, direction) {
   return obj.data
 }
 
+function connectionError(error, stage) {
+  if (error?.name === 'AbortError' || error?.name === 'TimeoutError') {
+    return stage + '超时，请检查手机网络并重试。'
+  }
+  if (error instanceof TypeError) return stage + '中断，请检查网络并重试。'
+  return error?.message || stage + '失败，请重试。'
+}
+
 async function request(url, signal, body) {
   const response = await fetch(url, {
     method: body ? 'POST' : 'GET', body, signal,
@@ -72,9 +80,24 @@ async function roundTrip(id, signal, kind, body = '') {
     }
   }
   const pipe = PIPE_BASE + 'fd-remote2-'
-  const receipt = await request(pipe + id.room, signal, wire)
-  if (!receipt.includes('Sent successfully')) throw Error('请检查用户名和主机状态。')
-  return request(pipe + kind + '-' + id.sid, signal)
+  // The reply URL is unique to this exchange. Start listening immediately
+  // instead of making the host wait for a second mobile HTTP round trip.
+  if (signal.aborted) throw new DOMException('已取消', 'AbortError')
+  const pair = new AbortController()
+  const cancel = () => pair.abort()
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const [, reply] = await Promise.all([
+      request(pipe + id.room, pair.signal, wire).then(receipt => {
+        if (!receipt.includes('Sent successfully')) throw Error('请检查用户名和主机状态。')
+      }),
+      request(pipe + kind + '-' + id.sid, pair.signal)
+    ])
+    return reply
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    pair.abort()
+  }
 }
 
 async function findRoom(username, password) {
