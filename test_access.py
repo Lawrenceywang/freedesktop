@@ -75,6 +75,39 @@ class LoginTest(unittest.TestCase):
             self.login.revoke()
             self.assertEqual(use(fresh), "E")
 
+    def test_relay_ticket_handoff(self):
+        def use(ticket, *, accept=True):
+            key = os.urandom(32)
+            sid, wire = self.request(ticket, key)
+            result = self.login.handle(wire, ())[1]
+            if not accept:
+                self.assertEqual(result, "E")
+                return
+            self.assertTrue(result.startswith("A"))
+            offer = {"transport": "https-v1", "viewer": ""}
+            reply = self.login.handle("O" + sid + seal(key, "offer", sid, offer), ())
+            self.assertEqual(reply[2], (key, offer))
+
+        with patch("desktop.access.time.monotonic", return_value=100):
+            original = base64.b64decode(self.login.issue_ticket())
+            self.login.disconnected()
+        with patch("desktop.access.time.monotonic", return_value=140):
+            use(original)
+            lost = base64.b64decode(self.login.issue_ticket(wait_for_ack=True))
+            use(original, accept=False)
+            self.login.disconnected()
+            use(original)
+            current = base64.b64decode(self.login.issue_ticket(wait_for_ack=True))
+            self.login.disconnected()
+            use(lost, accept=False)
+        with patch("desktop.access.time.monotonic", return_value=161):
+            use(original, accept=False)
+            use(current)
+            self.login.issue_ticket(wait_for_ack=True)
+            self.login.confirm_ticket()
+            self.login.disconnected()
+            use(current, accept=False)
+
     def test_discovery(self):
         public = Signaling(Settings(), self.profile)
         private = Signaling(Settings("https://example.org", "a" * 64), self.profile)

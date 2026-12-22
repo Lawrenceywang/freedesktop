@@ -17,8 +17,13 @@ from urllib.request import Request, getproxies, proxy_bypass
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .relay_video import RelayScreen
-from .session import Session
+from .session import BACKGROUND_TIMEOUT, Session
 from .signaling import HttpClient, PIPE
+
+FIRST_FRAME_WAIT = 35
+BLOCK = 16 * 1024
+FLUSH_BOUNDARY = 4 * BLOCK
+MAX_PENDING = 6 * BLOCK
 
 
 def endpoint(key):
@@ -52,12 +57,11 @@ def video_packet(cipher, seq, frame, events, applied=None):
     if applied is not None:
         metadata.append(applied)
     header = json.dumps(metadata, separators=(",", ":")).encode()
-    # Small responses (especially the reconnect ticket and pongs) can sit
-    # behind an HTTP intermediary's read buffer indefinitely on an idle
-    # desktop. JSON whitespace keeps older clients compatible. Include the
-    # length prefix, metadata size and GCM tag in the 16 KiB wire budget.
-    if events or not image or seq == 0:
-        header = header.ljust(max(0, 16 * 1024 - len(image) - 22))
+    # End each large record on a buffer boundary. Otherwise the tail
+    # of a JPEG can be held by a proxy while both peers wait for its ACK.
+    size = len(header) + len(image) + 22  # 4-byte length, 2-byte header size, GCM tag
+    if applied is not None or size >= BLOCK or events or not image or seq == 0:
+        header += b" " * (-size % BLOCK)
     if len(header) > 65535:
         raise ValueError("Too many pending events")
     data = struct.pack(">H", len(header)) + header + image
@@ -80,6 +84,9 @@ def control_connection():
 
 def get_batch(client, url, seq, cipher):
     req = Request(f"{url}-{seq}", headers={"Cache-Control": "no-store"})
+    # A poll can start just before Android suspends the page. The session
+    # watchdog closes all polls sooner on a stalled foreground connection.
+    timeout = 18 if seq == 0 else BACKGROUND_TIMEOUT + 5
     # Reuse one TLS connection per reader. On long routes a TCP and TLS
     # handshake per tap would delay every command behind the first two.
     if url.startswith("https://ppng.io/"):
@@ -94,6 +101,13 @@ def get_batch(client, url, seq, cipher):
             conn = client.connection
             try:
                 conn.request("GET", urlsplit(req.full_url).path, headers=req.headers)
+                # Pause or a failed stream may have closed the client while
+                # TLS was still connecting and there was no socket to stop.
+                if client.closed:
+                    conn.close()
+                    raise ConnectionAbortedError()
+                if conn.sock is not None:
+                    conn.sock.settimeout(timeout)
                 with conn.getresponse() as response:
                     if response.status != 200:
                         raise ConnectionError("Relay control unavailable")
@@ -103,7 +117,7 @@ def get_batch(client, url, seq, cipher):
                 client.connection = None
                 if not reuse or attempt:
                     raise
-    with client.http.open(req, timeout=18) as response:
+    with client.http.open(req, timeout=timeout) as response:
         return decode_batch(cipher, seq, response.read(5601))
 
 
@@ -129,7 +143,7 @@ def stream_video(client, url, outgoing, stop):
         raise ConnectionError("Relay closed")
 
 
-async def run_relay(device, secret, *, viewer, connected, revoke):
+async def run_relay(device, secret, *, viewer, connected, revoke, confirm_ticket):
     """Only the owner of both fresh keys can start and control this session."""
     control, video = secret[:32], secret[32:]
     c_url, v_url = endpoint(control), endpoint(video)
@@ -160,10 +174,15 @@ async def run_relay(device, secret, *, viewer, connected, revoke):
         ack = -1
         acknowledged_at = time.monotonic()
         pending = deque()
+        received = asyncio.Event()
+        # Start conservatively. A backlog of JPEG updates delays every pong
+        # behind it on the same ordered stream.
+        window = 2 * BLOCK
 
         async def controls():
-            nonlocal ack, acknowledged_at, applied
+            nonlocal ack, acknowledged_at, applied, window
             seq = 1
+            ticket_frame = None
             reads = deque()
 
             def start(n):
@@ -192,11 +211,20 @@ async def run_relay(device, secret, *, viewer, connected, revoke):
                             if ack < 0:
                                 session.connected = True
                                 events.append(["resume", connected()])
+                                ticket_frame = sent
                             if event[1] > ack:
                                 ack = event[1]
+                                if ticket_frame is not None and ack >= ticket_frame:
+                                    confirm_ticket()
+                                    ticket_frame = None
                                 session.last = acknowledged_at = time.monotonic()
                                 while pending and pending[0][0] <= ack:
-                                    pending.popleft()
+                                    _, _, queued_at = pending.popleft()
+                                age = acknowledged_at - queued_at
+                                if age > 1.25:
+                                    window = BLOCK
+                                elif age < 0.7:
+                                    window = min(MAX_PENDING, window + BLOCK)
                             continue
                         if ack < 0:
                             raise ValueError("No decoded frame acknowledged")
@@ -208,6 +236,7 @@ async def run_relay(device, secret, *, viewer, connected, revoke):
                         if len(events) > 128:
                             raise ValueError("Relay backpressure")
                     applied = seq - 1
+                    received.set()
             finally:
                 for task in reads:
                     task.cancel()
@@ -216,26 +245,61 @@ async def run_relay(device, secret, *, viewer, connected, revoke):
         async def frames():
             nonlocal sent
             last = 0
+            offset = 0
+            dimensions = None
             while True:
                 now = time.monotonic()
-                if not session.watchdog(now) or now - acknowledged_at > 20:
-                    raise TimeoutError("Relay timeout")
-                # Never skip a delta rectangle. Pause capture before queueing
-                # more updates than the browser can consume.
-                if (
-                    outgoing.full()
-                    or len(pending) >= 10
-                    or sum(size for _, size in pending) >= 768 * 1024
+                if ack < 0:
+                    if now - acknowledged_at > FIRST_FRAME_WAIT:
+                        raise TimeoutError("未收到首帧确认")
+                elif not session.watchdog(now) or now - acknowledged_at > (
+                    BACKGROUND_TIMEOUT if session.hidden else 20
                 ):
+                    raise TimeoutError("中继确认超时")
+
+                if outgoing.full():
                     await asyncio.sleep(0.02)
                     continue
-                frame = await screen.recv()
-                if not frame[-1] and not events and now - last < 1:
+
+                # Keep the ticket separate. Coalesce subsequent pongs with
+                # screen updates so continuous pings cannot starve the video.
+                window_full = (
+                    len(pending) >= 4 or sum(size for _, size, _ in pending) >= window
+                )
+                # Some paths only release complete 32/64 KiB blocks. If an
+                # ACK stalls, finish this block with empty encrypted records.
+                # At most three extra records, even if no reply ever arrives.
+                flush = (
+                    offset
+                    and pending
+                    and now - max(acknowledged_at, pending[0][2]) >= 1.5
+                )
+                ticket = events and events[0][0] == "resume"
+                # Only one standalone control reply may be waiting behind
+                # the picture. Let later pings share the next available slot.
+                reply = events and window_full and len(pending) < 4 and pending[-1][1]
+                if dimensions and (flush or ticket or reply):
+                    frame = (*dimensions, 0, 0, b"")
+                elif (sent and ack < 0) or window_full:
+                    received.clear()
+                    try:
+                        await asyncio.wait_for(received.wait(), 0.25)
+                    except asyncio.TimeoutError:
+                        pass
                     continue
+                else:
+                    frame = await screen.recv()
+                    if not frame[-1] and not events and now - last < 1:
+                        continue
+                    dimensions = frame[:2]
+
                 packet = video_packet(v_key, sent, frame, events, applied)
                 events.clear()
                 outgoing.put_nowait(packet)
-                pending.append((sent, len(packet)))
+                offset = (offset + len(packet)) % FLUSH_BOUNDARY
+                pending.append(
+                    (sent, len(packet) if frame[-1] else 0, time.monotonic())
+                )
                 sent += 1
                 last = now
 

@@ -167,6 +167,20 @@ async def displays(page, mobile, device):
     print("PASS dual displays, 1:1 pan, click and drag", "touch" if mobile else "mouse")
 
 
+async def expect_recovery(page, timeout=10000):
+    """A dropped transport must show recovery without returning to sign-in."""
+    overlay = page.locator("#recovering")
+    gate = page.locator("#gate")
+    await expect(overlay).to_be_visible(timeout=3500)
+    await expect(gate).to_be_hidden()
+    await expect(overlay.locator("#recoveryReason")).to_be_visible()
+    await expect(overlay.locator("#recoveryStatus")).to_be_visible()
+    await expect(overlay.locator("#stopRecovery")).to_be_enabled()
+    await expect(overlay).to_be_hidden(timeout=timeout)
+    await expect(gate).to_be_hidden()
+    await expect(page.locator("#room")).to_be_visible()
+
+
 async def interruptions(page, device):
     """Inject message loss on real SCTP channels and make sure input fails closed."""
     await page.evaluate("""() => {
@@ -224,8 +238,7 @@ async def interruptions(page, device):
     # has confirmed screen 1, then verify the new one restores it without a click.
     await switch_display(page, 1)
     await page.evaluate("active.channel.close()")
-    await expect(page.locator("#cancel")).to_be_visible(timeout=3500)
-    await expect(page.locator("#room")).to_be_visible(timeout=10000)
+    await expect_recovery(page)
     await expect(page.locator("#toggle")).to_have_text("恢复控制")
     assert await page.evaluate("active.pc !== originalPeer && active.attempt === 1")
     await expect_display(page, 1)
@@ -239,9 +252,7 @@ async def interruptions(page, device):
             break
         await asyncio.sleep(0.02)
     clicks = [
-        c.args[1]
-        for c in calls
-        if c.args[0][0] == "mouse" and c.args[0][3] == "down"
+        c.args[1] for c in calls if c.args[0][0] == "mouse" and c.args[0][3] == "down"
     ]
     assert len(clicks) == 1, clicks
     assert clicks[0]["left"] == 0 and clicks[0]["width"] == 1280, clicks

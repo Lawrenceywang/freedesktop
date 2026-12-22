@@ -110,7 +110,7 @@ async def connect_viewer(device, settings, request, ice, respond, login, status)
 
     def relayed():
         status("已连接 · 加密中继 ppng.io · 对方可控制桌面")
-        return login.issue_ticket()
+        return login.issue_ticket(wait_for_ack=True)
 
     status("正在连接加密中继 ppng.io")
     await run_relay(
@@ -118,6 +118,7 @@ async def connect_viewer(device, settings, request, ice, respond, login, status)
         secret,
         viewer=request["viewer"] if relay_only else request,
         connected=relayed,
+        confirm_ticket=login.confirm_ticket,
         revoke=login.revoke,
     )
 

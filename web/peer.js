@@ -87,11 +87,15 @@ async function connect(s, username, password) {
   }
 
   let secret, pc, failure = 'WebRTC 连接失败。'
+  if (relayOnly && !s.relayReason) {
+    s.relayReason = s.retryRelay ? '正在恢复上次的中继连接。' : '本次选择了仅中继，已跳过直连。'
+  }
   function fallback() {
     if (signal.aborted || s.relay) return
     if (s.opened) return reconnect(s, 'WebRTC 已中断，请重新连接。')
     if (!secret) return reconnect(s, failure)
     s.relay = true
+    s.relayReason ||= '未能建立 WebRTC 直连。'
     clearTimeout(s.deadline)
     if (pc) {
       pc.ontrack = pc.onconnectionstatechange = null
@@ -103,9 +107,12 @@ async function connect(s, username, password) {
     }
     s.motion = { readyState: 'closed' }
     status('正在切换到加密中继 ppng.io，延迟可能较高…')
-    s.deadline = setTimeout(() => reconnect(s, '中继超时，请检查两端到 ppng.io 的连接。'), 25000)
+    s.deadline = setTimeout(() => reconnect(s, s.lastRelayFrame ?
+      '收到了画面，但操作通道未确认。' : '未收到中继画面，请检查两端网络。'), 40000)
     runRelay(s, secret, receive).catch(error => {
-      if (active === s && !signal.aborted) reconnect(s, connectionError(error, '中继连接'))
+      if (active !== s || signal.aborted) return
+      if (s.retryLogin && (error instanceof TypeError || error instanceof RelayClosed)) return s.retryLogin()
+      reconnect(s, connectionError(error, '中继连接'))
     })
   }
 
@@ -116,7 +123,10 @@ async function connect(s, username, password) {
     const codecs = window.RTCRtpReceiver?.getCapabilities?.('video')?.codecs
     if (codecs && tr.setCodecPreferences) {
       const h264 = codecs.filter(c => c.mimeType.toLowerCase() === 'video/h264' && /packetization-mode=1/.test(c.sdpFmtpLine))
-      if (!h264.length) throw Error('当前浏览器未启用 H.264 视频。')
+      if (!h264.length) {
+        s.relayReason = '当前浏览器未启用 H.264 视频。'
+        throw Error(s.relayReason)
+      }
       tr.setCodecPreferences([...h264, ...codecs.filter(c => c.mimeType.toLowerCase() === 'video/rtx')])
     }
     pc.ontrack = event => {
@@ -140,7 +150,10 @@ async function connect(s, username, password) {
     await gather(pc, signal, servers.length > 1 ? 5500 : 3500)
     if (signal.aborted) return
     const sdp = pc.localDescription.sdp
-    if (!sdp.includes('a=candidate:')) throw Error('未找到 WebRTC 网络地址。')
+    if (!sdp.includes('a=candidate:')) {
+      s.relayReason = '浏览器未找到 WebRTC 网络地址。'
+      throw Error(s.relayReason)
+    }
     return offerWithLevel(sdp.trimEnd(), level) + '\r\n' + viewer + (hosted ? '' : 'a=x-fd-https:1\r\n')
   }
   let offer = { transport: 'https-v1', viewer }
@@ -149,21 +162,37 @@ async function connect(s, username, password) {
       offer = await makeOffer()
     } catch (error) {
       if (hosted) throw error
-      // Public hosts can relay even when no usable WebRTC offer is available.
+      s.relayReason ||= '浏览器无法启动 WebRTC 直连。'
     }
   }
   if (signal.aborted) return
   status('正在等待 Linux 响应…')
-  const result = await exchange(id, signal, offer)
+  let result
+  try {
+    result = await exchange(id, signal, offer)
+  } catch (error) {
+    if (!signal.aborted && s.retryLogin && error instanceof TypeError) return s.retryLogin()
+    throw error
+  }
   if (signal.aborted) return
   if (result?.error === 'direct-only') throw Error('Linux 已限制为仅直连，当前浏览器无法建立 WebRTC。')
   if (!hosted && result?.relay) secret = binary(result.relay)
   const answer = typeof result === 'string' ? result : result.sdp
   if (!answer) return fallback()
+  if (secret) {
+    // Report only what ICE gathered. Missing STUN candidates alone cannot
+    // tell us which router or carrier prevented a direct connection.
+    const missing = []
+    if (!/ typ srflx\b/.test(offer)) missing.push('浏览器')
+    if (!/ typ srflx\b/.test(answer)) missing.push('Linux')
+    s.relayReason = missing.length
+      ? '直连未建立。' + missing.join('、') + '未提供 STUN 映射地址。'
+      : '两端都获得了 STUN 映射地址，但未能建立直连。'
+  }
   const relay = / typ relay /.test(offer + answer)
   failure = relay ? 'WebRTC 连接失败，请检查 TURN 端口和网络。' :
     hosted ? '直连失败，专用站点未返回可用的 TURN 地址。' :
-    '直连失败，请更新 Linux 快连到 0.2.1 并确认未使用 --direct。'
+    '直连失败，主机未提供中继。请更新 Linux 快连并确认未使用 --direct。'
   status(relay ? '正在选择 WebRTC 线路…' : '正在建立 WebRTC 直连…')
   clearTimeout(s.deadline)
   s.deadline = setTimeout(fallback, secret ? 6500 : 16000)
@@ -177,6 +206,7 @@ async function connect(s, username, password) {
   try { await pc.setRemoteDescription({ type: 'answer', sdp: answer }) }
   catch (error) {
     if (!secret) throw error
+    s.relayReason = '浏览器未能应用 Linux 的 WebRTC 应答。'
     fallback()
   }
 }

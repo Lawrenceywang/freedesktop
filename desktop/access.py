@@ -73,18 +73,28 @@ class Login:
         self.blocked_until = 0
         self.ticket = None
         self.ticket_until = 0
+        self.retry_ticket = self.resuming = None
 
-    def issue_ticket(self):
-        """Send only through the established WebRTC channel, never to the broker."""
+    def issue_ticket(self, *, wait_for_ack=False):
+        """Only send over the established encrypted session."""
+        # If the new ticket is lost in transit, only the ticket used for this
+        # recovery may be retried, and only until its original expiration.
+        self.retry_ticket = self.resuming if wait_for_ack else None
+        self.resuming = None
         self.ticket = os.urandom(32)
         self.ticket_until = None
         return base64.b64encode(self.ticket).decode()
 
+    def confirm_ticket(self):
+        self.retry_ticket = None
+
     def disconnected(self):
+        self.resuming = None
         if self.ticket_until is None:
             self.ticket_until = time.monotonic() + 60
 
     def revoke(self):
+        self.retry_ticket = self.resuming = None
         self.ticket = None
         self.ticket_until = 0
 
@@ -121,13 +131,19 @@ class Login:
                 return sid, "E", None
             if len(raw) not in (54, 80) or raw[:16] != item[2]:
                 return sid, "E", None
+            resumed = None
             if len(raw) == 80:
-                if not (
-                    self.ticket
-                    and self.ticket_until
-                    and now < self.ticket_until
-                    and hmac.compare_digest(raw[16:48], self.ticket)
+                if not self.ticket_until or now >= self.ticket_until:
+                    return sid, "E", None
+                if hmac.compare_digest(raw[16:48], self.ticket):
+                    resumed = (self.ticket, self.ticket_until)
+                elif (
+                    self.retry_ticket
+                    and now < self.retry_ticket[1]
+                    and hmac.compare_digest(raw[16:48], self.retry_ticket[0])
                 ):
+                    resumed = self.retry_ticket
+                else:
                     return sid, "E", None
             elif not hmac.compare_digest(raw[16:22], self.profile.password.encode()):
                 self.attempts += 1
@@ -138,11 +154,12 @@ class Login:
                 return sid, "E", None
             self.attempts = 0
             key = raw[-32:]
-            self.pending[sid] = (now + 35, "O", key)
+            self.pending[sid] = (now + 35, "O", key, resumed)
             return sid, "A" + seal(key, "ice", sid, ice), None
         key = item[2]
         remote, sdp = unseal(key, "offer", data)
         if remote != sid:
             return sid, "E", None
+        self.resuming = item[3]
         self.pending.clear()
         return sid, None, (key, sdp)

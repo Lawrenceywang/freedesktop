@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#10151e">
 <meta name="referrer" content="no-referrer">
-<title>freedesktop 0.2.3 · 远程桌面</title>
+<title>freedesktop 0.2.4 · 远程桌面</title>
 <style>* { box-sizing: border-box }
 :root {
   color-scheme: dark;
@@ -52,10 +52,17 @@ label { display: block; font-size: 14px; margin-bottom: 7px }
 #relayInfo { font-size: 12px; margin: 12px 0 0; text-align: center }
 #relayInfo a { color: var(--blue); text-underline-offset: 3px }
 [data-signaling="hosted"] #relayInfo { display: none }
-#status { margin: 14px 0 0; color: var(--mint) }
+#status { margin: -10px 0 16px; color: var(--mint) }
 #status:empty { display: none }
 #status.error, #result.over { color: #ffb493 }
-#room { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: #05080d }
+#room { position: relative; height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: #05080d }
+#room.recovering > :not(#recovering) { visibility: hidden; pointer-events: none }
+#recovering { position: absolute; inset: 0; display: flex; padding: 16px; overflow: auto; background: #080e18 }
+#recovering > div { margin: auto; width: min(100%, 390px); padding: 22px; border: 1px solid var(--edge); border-radius: 18px; background: #151e2c }
+#recoveryTitle { margin: 0; font-size: 21px }
+#recoveryReason { margin: 10px 0; color: #ffcaad }
+#recoveryStatus { margin: 12px 0 18px; color: var(--blue) }
+#stopRecovery { width: 100%; min-height: 44px }
 header, footer, #composer { display: flex; align-items: center; gap: 8px; flex: none; background: #101721; padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left)) }
 header { border-bottom: 1px solid #253245; padding-top: max(8px, env(safe-area-inset-top)) }
 header strong { margin-right: 6px }
@@ -150,15 +157,15 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
 <main id="gate">
   <div class="brand"><svg><use href="#monitor"/></svg>freedesktop</div>
   <form id="join">
-    <h1>连接 Linux 桌面 <small>0.2.3</small></h1>
+    <h1>连接 Linux 桌面 <small>0.2.4</small></h1>
+    <p id="status" role="status" aria-live="polite"></p>
     <label for="username">用户名</label>
-    <input id="username" required autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="32" enterkeyhint="next" placeholder="Linux 端的 ID" autofocus>
+    <input id="username" required autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="32" enterkeyhint="next" placeholder="Linux 端的 ID">
     <label for="password">密码</label>
     <input id="password" type="password" required autocomplete="current-password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" enterkeyhint="go" placeholder="6 位数字密码">
     <button id="go" class="primary">连接桌面 <svg><use href="#arrow"/></svg></button>
     <button type="button" id="cancel" hidden>取消连接</button>
     <p id="relayInfo">优先直连，失败后自动通过 ppng.io 加密中继</p>
-    <p id="status" role="status" aria-live="polite"></p>
   </form>
 </main>
 <section id="room" hidden>
@@ -214,6 +221,14 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
     <button data-key="ArrowLeft">←</button><button data-key="ArrowUp">↑</button>
     <button data-key="ArrowDown">↓</button><button data-key="ArrowRight">→</button>
   </footer>
+  <div id="recovering" role="dialog" aria-modal="true" aria-labelledby="recoveryTitle" aria-describedby="recoveryReason" hidden>
+    <div>
+      <h2 id="recoveryTitle">正在重新连接</h2>
+      <p id="recoveryReason"></p>
+      <p id="recoveryStatus" role="status" aria-live="polite"></p>
+      <button type="button" id="stopRecovery">停止重连</button>
+    </div>
+  </div>
 </section>
 <script>
 'use strict'
@@ -390,9 +405,11 @@ async function relayDirection(bytes, name, usage) {
   }
 }
 
+class RelayClosed extends Error {}
+
 // Read exactly one field even if HTTP chunks split the length or contain
 // several frames. Never concatenate an unbounded backlog of compressed data.
-function relayReader(reader) {
+function relayReader(reader, progress) {
   let chunk = new Uint8Array(0)
   return async length => {
     const result = new Uint8Array(length)
@@ -400,8 +417,9 @@ function relayReader(reader) {
     while (written < length) {
       if (!chunk.length) {
         const next = await reader.read()
-        if (next.done) throw Error('中继视频流已结束。')
+        if (next.done) throw new RelayClosed('中继视频流已结束。')
         chunk = next.value
+        progress()
         continue
       }
       const n = Math.min(chunk.length, length - written)
@@ -575,7 +593,8 @@ async function runRelay(s, secret, receive) {
   async function download() {
     const response = await fetch(down.url, opts)
     if (!response.ok || !response.body) throw Error('中继视频请求失败，HTTP ' + response.status)
-    const read = relayReader(response.body.getReader())
+    status('加密中继已接通，正在接收首帧…')
+    const read = relayReader(response.body.getReader(), () => { s.lastRelayBytes = performance.now() })
     const canvas = $('relayScreen')
     const context = canvas.getContext('2d', { alpha: false })
     const pending = []
@@ -614,12 +633,12 @@ async function runRelay(s, secret, receive) {
           s.relayFrames++
           lastDrawn = index
           if (initial) {
-            channel.readyState = 'open'
-            opened(s)
-            check()
+            // A decoded picture proves downstream delivery only. Wait for
+            // Linux to acknowledge the return path before enabling input.
+            status('已收到画面，正在确认操作通道…')
             flush(true)
           }
-          if (initial || resize) fit()
+          if (resize && s.opened) fit()
         } finally {
           image.close?.()
         }
@@ -628,6 +647,16 @@ async function runRelay(s, secret, receive) {
         lastDrawn = index
       }
       s.lastRelayFrame = performance.now()
+      if (!s.opened) {
+        const i = pending.findIndex(event => event[0] === 'resume' && typeof event[1] === 'string' && event[1])
+        if (i < 0) continue
+        receive(pending.splice(i, 1)[0])
+        check()
+        channel.readyState = 'open'
+        opened(s)
+        check()
+        fit()
+      }
       for (const event of pending) {
         check()
         receive(event)
@@ -738,11 +767,15 @@ async function connect(s, username, password) {
   }
 
   let secret, pc, failure = 'WebRTC 连接失败。'
+  if (relayOnly && !s.relayReason) {
+    s.relayReason = s.retryRelay ? '正在恢复上次的中继连接。' : '本次选择了仅中继，已跳过直连。'
+  }
   function fallback() {
     if (signal.aborted || s.relay) return
     if (s.opened) return reconnect(s, 'WebRTC 已中断，请重新连接。')
     if (!secret) return reconnect(s, failure)
     s.relay = true
+    s.relayReason ||= '未能建立 WebRTC 直连。'
     clearTimeout(s.deadline)
     if (pc) {
       pc.ontrack = pc.onconnectionstatechange = null
@@ -754,9 +787,12 @@ async function connect(s, username, password) {
     }
     s.motion = { readyState: 'closed' }
     status('正在切换到加密中继 ppng.io，延迟可能较高…')
-    s.deadline = setTimeout(() => reconnect(s, '中继超时，请检查两端到 ppng.io 的连接。'), 25000)
+    s.deadline = setTimeout(() => reconnect(s, s.lastRelayFrame ?
+      '收到了画面，但操作通道未确认。' : '未收到中继画面，请检查两端网络。'), 40000)
     runRelay(s, secret, receive).catch(error => {
-      if (active === s && !signal.aborted) reconnect(s, connectionError(error, '中继连接'))
+      if (active !== s || signal.aborted) return
+      if (s.retryLogin && (error instanceof TypeError || error instanceof RelayClosed)) return s.retryLogin()
+      reconnect(s, connectionError(error, '中继连接'))
     })
   }
 
@@ -767,7 +803,10 @@ async function connect(s, username, password) {
     const codecs = window.RTCRtpReceiver?.getCapabilities?.('video')?.codecs
     if (codecs && tr.setCodecPreferences) {
       const h264 = codecs.filter(c => c.mimeType.toLowerCase() === 'video/h264' && /packetization-mode=1/.test(c.sdpFmtpLine))
-      if (!h264.length) throw Error('当前浏览器未启用 H.264 视频。')
+      if (!h264.length) {
+        s.relayReason = '当前浏览器未启用 H.264 视频。'
+        throw Error(s.relayReason)
+      }
       tr.setCodecPreferences([...h264, ...codecs.filter(c => c.mimeType.toLowerCase() === 'video/rtx')])
     }
     pc.ontrack = event => {
@@ -791,7 +830,10 @@ async function connect(s, username, password) {
     await gather(pc, signal, servers.length > 1 ? 5500 : 3500)
     if (signal.aborted) return
     const sdp = pc.localDescription.sdp
-    if (!sdp.includes('a=candidate:')) throw Error('未找到 WebRTC 网络地址。')
+    if (!sdp.includes('a=candidate:')) {
+      s.relayReason = '浏览器未找到 WebRTC 网络地址。'
+      throw Error(s.relayReason)
+    }
     return offerWithLevel(sdp.trimEnd(), level) + '\r\n' + viewer + (hosted ? '' : 'a=x-fd-https:1\r\n')
   }
   let offer = { transport: 'https-v1', viewer }
@@ -800,21 +842,37 @@ async function connect(s, username, password) {
       offer = await makeOffer()
     } catch (error) {
       if (hosted) throw error
-      // Public hosts can relay even when no usable WebRTC offer is available.
+      s.relayReason ||= '浏览器无法启动 WebRTC 直连。'
     }
   }
   if (signal.aborted) return
   status('正在等待 Linux 响应…')
-  const result = await exchange(id, signal, offer)
+  let result
+  try {
+    result = await exchange(id, signal, offer)
+  } catch (error) {
+    if (!signal.aborted && s.retryLogin && error instanceof TypeError) return s.retryLogin()
+    throw error
+  }
   if (signal.aborted) return
   if (result?.error === 'direct-only') throw Error('Linux 已限制为仅直连，当前浏览器无法建立 WebRTC。')
   if (!hosted && result?.relay) secret = binary(result.relay)
   const answer = typeof result === 'string' ? result : result.sdp
   if (!answer) return fallback()
+  if (secret) {
+    // Report only what ICE gathered. Missing STUN candidates alone cannot
+    // tell us which router or carrier prevented a direct connection.
+    const missing = []
+    if (!/ typ srflx\b/.test(offer)) missing.push('浏览器')
+    if (!/ typ srflx\b/.test(answer)) missing.push('Linux')
+    s.relayReason = missing.length
+      ? '直连未建立。' + missing.join('、') + '未提供 STUN 映射地址。'
+      : '两端都获得了 STUN 映射地址，但未能建立直连。'
+  }
   const relay = / typ relay /.test(offer + answer)
   failure = relay ? 'WebRTC 连接失败，请检查 TURN 端口和网络。' :
     hosted ? '直连失败，专用站点未返回可用的 TURN 地址。' :
-    '直连失败，请更新 Linux 快连到 0.2.1 并确认未使用 --direct。'
+    '直连失败，主机未提供中继。请更新 Linux 快连并确认未使用 --direct。'
   status(relay ? '正在选择 WebRTC 线路…' : '正在建立 WebRTC 直连…')
   clearTimeout(s.deadline)
   s.deadline = setTimeout(fallback, secret ? 6500 : 16000)
@@ -828,6 +886,7 @@ async function connect(s, username, password) {
   try { await pc.setRemoteDescription({ type: 'answer', sdp: answer }) }
   catch (error) {
     if (!secret) throw error
+    s.relayReason = '浏览器未能应用 Linux 的 WebRTC 应答。'
     fallback()
   }
 }
@@ -1209,7 +1268,8 @@ function holdInput(s) {
   s.syncControl()
   $('toggle').disabled = true
   $('toggle').textContent = '恢复中…'
-  if ($('mode').value === 'auto' && s.target === 2) selectMode(s, 1)
+  // Changing relay resolution here would queue another full frame.
+  if (!s.relay && $('mode').value === 'auto' && s.target === 2) selectMode(s, 1)
   note('网络波动，已暂停输入，正在恢复…')
 }
 
@@ -1247,8 +1307,8 @@ function receiveHeartbeat(s, [kind, stamp, a, b, mode, sync]) {
 }
 
 function visibility(s) {
-  // Relay opens on its first decoded full image. Requesting it again
-  // immediately would queue a second full desktop ahead of the first pong.
+  // The relay handshake already delivered a full image. Don't queue
+  // another full desktop ahead of the first pong.
   const initialRelay = s.relay && !s.wasHidden && !document.hidden
   if (!initialRelay) send(s, ['visible', !document.hidden])
   s.wasHidden = document.hidden
@@ -1274,7 +1334,7 @@ function monitor(s) {
   if (s.relay) {
     // A complete screen update also flushes small control replies from
     // buffering mobile networks, including when running with an older host.
-    if (now - (s.lastRelayFrame ?? s.opened) > 2500 && now - (s.recoveryFrame ?? 0) > 4000) {
+    if (now - (s.lastRelayBytes ?? s.lastRelayFrame ?? s.opened) > 4000 && now - (s.recoveryFrame ?? 0) > 4000) {
       s.recoveryFrame = now
       send(s, ['keyframe'])
     }
@@ -1316,11 +1376,31 @@ function updateMirror(s, monitors, current) {
 
 const $ = id => document.getElementById(id)
 const video = $('screen')
-let active = null, tipTimer
+let active = null, tipTimer, pageSuspended = false
 
 function status(message, error = false) {
+  if (!$('recovering').hidden) {
+    $('recoveryStatus').textContent = '第 ' + active.attempt + ' / ' + backoff.length + ' 次 · ' + message
+    return
+  }
   $('status').textContent = message
   $('status').classList.toggle('error', error)
+}
+
+function recoveryPanel(reason) {
+  const show = !!reason
+  const entering = show && $('recovering').hidden
+  $('room').classList.toggle('recovering', show)
+  $('recovering').hidden = !show
+  $('recoveryReason').textContent = reason || ''
+  $('recoveryStatus').textContent = ''
+  if (entering) {
+    $('gate').hidden = true
+    $('room').hidden = false
+    $('stopRecovery').focus({ preventScroll: true })
+  } else if (!show) {
+    $('stopRecovery').blur()
+  }
 }
 
 function note(message) {
@@ -1378,7 +1458,7 @@ function switchDisplay(s, id) {
   // Wait for the host before accepting coordinates for the newly selected screen.
   s.screenTimer = setTimeout(() => {
     if (active === s && s.pendingDisplay != null) reconnect(s, '显示器未响应。')
-  }, 5000)
+  }, s.relay ? 15000 : 5000)
 }
 
 function displayButton(m, current, side = '') {
@@ -1443,8 +1523,10 @@ function send(s, data, motion = false) {
 
 function opened(s) {
   if (active !== s) return
+  s.retryLogin = null
   clearTimeout(s.deadline)
   clearTimeout(s.expiry)
+  recoveryPanel(null)
   s.opened = s.lastTick = s.visibleSince = s.confirmed = performance.now()
   $('toggle').disabled = false
   $('gate').hidden = true
@@ -1457,14 +1539,14 @@ function opened(s) {
   for (const el of document.querySelectorAll('dd')) el.textContent = '—'
   $('path').textContent = s.relay ? 'HTTPS · ppng.io' : 'WebRTC'
   $('probe').hidden = !!s.relay
-  $('result').textContent = s.relay ? '直连不可用，正在使用加密中继。静止时仅传送变化区域，操作延迟可能较高。' :
+  $('result').textContent = s.relay ? s.relayReason + '正在使用加密中继，操作延迟可能较高。' :
     '测量控制消息发出到视频标记显示的时间。左上角会短暂闪烁，不含应用处理时间。'
   $('result').classList.remove('over')
   setNative(s, !!s.native)
   bindInput(s)
   selectMode(s, $('mode').value)
-  if (s.relay) note('已切换到加密中继 · 延迟可能较高')
-  else if (s.attempt) note(s.wantsControl ? '已重新连接' : '已重新连接 · 控制已暂停')
+  if (s.attempt) note(s.wantsControl ? '已重新连接' : '已重新连接 · 控制已暂停')
+  else if (s.relay) note('已切换到加密中继 · 延迟可能较高')
   else note(navigator.maxTouchPoints ? '点按左键 · 长按右键 · 双指滚动' : '已连接 · 可操作')
   visibility(s)
   s.watch = setInterval(() => monitor(s), 1000)
@@ -1480,6 +1562,7 @@ function panel(open) {
 
 function retire(s, logout) {
   s.closing = true
+  s.retryLogin = null
   panel(false)
   s.release?.()
   if (logout && s.opened) send(s, ['bye'])
@@ -1503,19 +1586,21 @@ function retire(s, logout) {
   $('display').hidden = true
   $('display').replaceChildren()
   $('display').removeAttribute('aria-busy')
-  $('room').hidden = $('composer').hidden = true
-  $('gate').hidden = false
+  $('composer').hidden = true
   $('typed').value = ''
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
 }
 
 function finish(s, message, error = true) {
   if (!s || s !== active || s.closing) return
   retire(s, true)
+  recoveryPanel(null)
+  $('room').hidden = true
+  $('gate').hidden = false
   $('cancel').hidden = true
   $('go').hidden = $('username').disabled = $('password').disabled = false
   status(message, error)
-  if (error) $('password').focus()
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+  if (error) $('status').scrollIntoView({ block: 'nearest' })
 }
 
 const backoff = [500, 1800, 4000, 8000, 10000]
@@ -1523,35 +1608,37 @@ const backoff = [500, 1800, 4000, 8000, 10000]
 function reconnect(s, reason) {
   if (active !== s || s.closing) return
   if (s.leaving) return finish(s, '已断开连接。', false)
-  if (!s.resume) return finish(s, reason)
+  if (!s.resume) return finish(s, s.opened ? reason + '未收到恢复凭据，请重新登录。' : reason)
   const stable = s.opened && performance.now() - s.opened >= 30000
   const index = stable ? 0 : s.attempt || 0
   const until = stable || !s.until ? Date.now() + 55000 : s.until
-  const failed = '自动重连未成功，请检查主机和网络后重新登录。'
+  const failed = reason + ' 自动重连未成功，请检查主机和网络后重新登录。'
   if (index >= backoff.length || Date.now() >= until) return finish(s, failed)
   const next = {
     cancel: new AbortController(), resume: s.resume, attempt: index + 1, until,
-    retryRelay: !!s.relay || !!s.retryRelay,
+    retryRelay: !!s.relay || !!s.retryRelay, relayReason: s.relayReason,
     native: s.native, preferredDisplay: s.pendingDisplay ?? s.display ?? s.preferredDisplay,
     wantsControl: !!s.wantsControl && !document.hidden
   }
   retire(s, false)
   active = next
+  recoveryPanel(reason)
   next.expiry = setTimeout(() => finish(next, failed), until - Date.now())
-  status('连接中断，正在自动重连 ' + next.attempt + ' / ' + backoff.length)
+  status('操作已暂停，正在恢复连接…')
   const retry = () => {
     if (next !== active) return
     if (Date.now() >= until) return finish(next, failed)
-    if (document.hidden || navigator.onLine === false) {
+    if (pageSuspended || document.hidden || navigator.onLine === false) {
       next.wantsControl = false
       status('等待网页回到前台或网络恢复…')
       next.retry = setTimeout(retry, 1000)
       return
     }
-    next.deadline = setTimeout(() => reconnect(next, failed), 35000)
+    status('正在联系 Linux 主机…')
+    next.deadline = setTimeout(() => reconnect(next, '重新联系主机超时。'), 35000)
     connect(next).catch(error => {
       if (error instanceof LoginExpired) finish(next, error.message)
-      else reconnect(next, failed)
+      else reconnect(next, connectionError(error, '重新连接'))
     })
   }
   next.retry = setTimeout(retry, backoff[index])
@@ -1559,22 +1646,43 @@ function reconnect(s, reason) {
 
 function start() {
   if (active) return
-  const s = active = { cancel: new AbortController() }
+  document.activeElement?.blur()
   const username = $('username').value.trim()
   const password = $('password').value
   $('password').value = ''
   $('username').disabled = $('password').disabled = $('go').hidden = true
   $('cancel').hidden = false
   status('正在联系 Linux 主机…')
+  beginLogin(username, password)
+}
+
+function beginLogin(username, password, previous) {
+  const s = active = { cancel: new AbortController() }
   s.deadline = setTimeout(() => finish(s, '连接超时，请检查用户名、密码和主机状态。'), 38000)
-  connect(s, username, password).catch(error => {
+  const attempt = () => connect(s, username, password).catch(error => {
     if (active === s && !s.cancel.signal.aborted) finish(s, connectionError(error, '连接主机'))
   })
+  if (previous) {
+    s.retryRelay = previous.relay
+    s.relayReason = previous.relayReason
+    status('连接在建立时中断，正在重新联系主机…')
+    s.retry = setTimeout(attempt, 2200)
+    return
+  }
+  // A failed offer or a closed video response can precede the very first
+  // ticket. Allow one fresh handshake, only until opened() or cancellation.
+  if (document.documentElement.dataset.signaling === 'public') {
+    s.retryLogin = () => {
+      retire(s, false)
+      beginLogin(username, password, s)
+    }
+  }
+  attempt()
 }
 
 if (document.documentElement.dataset.signaling === 'public' && new URLSearchParams(location.search).get('relay') === '1') {
   const auto = document.createElement('a')
-  auto.href = '?v=0.2.3'
+  auto.href = '?v=0.2.4'
   auto.textContent = '改为优先直连'
   $('relayInfo').replaceChildren('仅用中继，已跳过直连 · ', auto)
 }
@@ -1583,6 +1691,9 @@ $('password').oninput = () => {
 }
 $('join').onsubmit = event => { event.preventDefault(); start() }
 $('cancel').onclick = () => finish(active, '已取消。', false)
+$('stopRecovery').onclick = () => {
+  if (!$('recovering').hidden) finish(active, '已停止自动重连。', false)
+}
 $('bye').onclick = async () => {
   const s = active
   if (!s || s.leaving) return
@@ -1637,7 +1748,19 @@ $('full').onclick = async () => {
     else await $('room').requestFullscreen()
   } catch { note('此浏览器不支持页面全屏，请横屏使用') }
 }
-window.addEventListener('pagehide', () => finish(active, '已断开连接。', false))
+// A page kept in the back/forward cache may resume its in-memory session.
+// A genuine exit drops the ticket. Never persist login or recovery secrets.
+window.addEventListener('pagehide', event => {
+  if (event.persisted && active?.resume && !active.leaving) {
+    pageSuspended = true
+    active.wantsControl = false
+    reconnect(active, '网页已暂停，返回后将尝试恢复连接。')
+  } else {
+    finish(active, '已断开连接。', false)
+  }
+})
+window.addEventListener('pageshow', () => { pageSuspended = false })
+if (document.wasDiscarded) status('系统已回收此页面，请重新登录。', true)
 </script>
 </body>
 </html>

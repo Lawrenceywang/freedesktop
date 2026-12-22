@@ -2,6 +2,7 @@
 
 import io
 import time
+from collections import deque
 
 import av
 from av.video.reformatter import Interpolation
@@ -17,7 +18,8 @@ RELAY_MODES = (
     (1920, 1080, 15, 8_000_000, 86),
     (1920, 1080, 15, 12_000_000, 91),
 )
-MAX_JPEG = 1024 * 1024
+MAX_JPEG = 144 * 1024
+DETAIL_JPEG = 30 * 1024
 REFRESH_SECONDS = 15
 
 
@@ -44,14 +46,84 @@ def _rgb(frame, width, height):
     return frame.convert("RGB")
 
 
-def _jpeg(image, quality):
-    # Noisy full-screen content may exceed the wire limit at text quality.
-    for q, subsampling in ((quality, 0), (64, 2), (40, 2), (12, 2)):
-        buffer = io.BytesIO()
-        image.save(buffer, "JPEG", quality=q, subsampling=subsampling)
-        if buffer.tell() <= MAX_JPEG:
-            return buffer.getvalue()
-    raise ValueError("JPEG update exceeds the relay frame limit")
+class _TooLarge(Exception):
+    pass
+
+
+class _Buffer(io.BytesIO):
+    """Stop the encoder early instead of compressing megabytes we cannot send."""
+
+    def __init__(self, limit):
+        super().__init__()
+        self.limit = limit
+
+    def write(self, data):
+        if self.tell() + len(data) > self.limit:
+            raise _TooLarge
+        return super().write(data)
+
+
+def _jpeg(image, quality, limit=MAX_JPEG, subsampling=0):
+    buffer = _Buffer(limit)
+    try:
+        image.save(buffer, "JPEG", quality=quality, subsampling=subsampling)
+    except _TooLarge:
+        return None
+    return buffer.getvalue()
+
+
+def _preview(image):
+    # Keep the canvas and input coordinates fixed, even on the first frame.
+    for quality in (42, 16):
+        data = _jpeg(image, quality, subsampling=2)
+        if data:
+            return data
+    soft = image.reduce(4).resize(image.size, Image.Resampling.BILINEAR)
+    data = _jpeg(soft, 26, subsampling=2)
+    if data:
+        return data
+    # Bound even pathological noise by using one color per 16x16 JPEG unit.
+    small = image.reduce(16)
+    coarse = small.resize(
+        (small.width * 16, small.height * 16), Image.Resampling.NEAREST
+    )
+    data = _jpeg(coarse.crop((0, 0, *image.size)), 35, subsampling=2)
+    if not data:
+        raise ValueError("JPEG preview exceeds the relay frame limit")
+    return data
+
+
+def _changed_box(image, previous, lower):
+    diff = ImageChops.difference(image, previous)
+    box = diff.getbbox()
+    if not box:
+        return None
+    x, y, right, bottom = box
+    # Distant cursor positions can enclose an entire unchanged wallpaper.
+    # Alternate the two halves so an animated cursor cannot starve other edits.
+    if (right - x) * (bottom - y) > 16 * 1024:
+        if right - x > bottom - y:
+            mid = (x + right) // 2
+            region = (mid, y, right, bottom) if lower else (x, y, mid, bottom)
+        else:
+            mid = (y + bottom) // 2
+            region = (x, mid, right, bottom) if lower else (x, y, right, mid)
+        part = diff.crop(region).getbbox()
+        if part and (part[2] - part[0]) * (part[3] - part[1]) < 16 * 1024:
+            left, top = region[:2]
+            x, y, right, bottom = (
+                left + part[0],
+                top + part[1],
+                left + part[2],
+                top + part[3],
+            )
+    # Align to JPEG blocks so edges stay consistent.
+    return (
+        x & ~15,
+        y & ~15,
+        min(image.width, (right + 15) & ~15),
+        min(image.height, (bottom + 15) & ~15),
+    )
 
 
 class RelayScreen(Screen):
@@ -62,9 +134,39 @@ class RelayScreen(Screen):
         self.name = "CPU · JPEG"
         self._previous = None
         self._refresh_at = self._budget_at = 0
+        self._details = deque()
+        self._small_changes = 0
+        self._lower = False
 
     def period(self):
         return 0.5 if self.hidden else 1 / RELAY_MODES[self.mode][2]
+
+    def _refine(self, image, quality, dirty=None):
+        # Queue coordinates only. Always sample the latest image so cursor
+        # movement and edits during refinement cannot be rolled back.
+        # Unsent edits stay dirty in _previous. Don't duplicate them in
+        # the queue, which could otherwise grow on every mouse movement.
+        work = deque([dirty]) if dirty else self._details
+        while True:
+            box = work.popleft()
+            patch = image.crop(box)
+            if dirty and box != dirty:
+                if not ImageChops.difference(patch, self._previous.crop(box)).getbbox():
+                    continue
+            data = _jpeg(patch, quality, DETAIL_JPEG)
+            if data:
+                return box, patch, data
+            x, y, right, bottom = box
+            if bottom - y > 16:
+                mid = y + max(16, ((bottom - y) // 2) & ~15)
+                work.appendleft((x, mid, right, bottom))
+                work.appendleft((x, y, right, mid))
+            elif right - x > 16:
+                mid = x + max(16, ((right - x) // 2) & ~15)
+                work.appendleft((mid, y, right, bottom))
+                work.appendleft((x, y, mid, bottom))
+            else:
+                raise ValueError("JPEG detail exceeds the relay frame limit")
 
     def produce(self):
         start = time.monotonic()
@@ -87,25 +189,42 @@ class RelayScreen(Screen):
             and self._sampled == self._encoded_display
             and start < self._refresh_at
         ):
-            box = ImageChops.difference(image, self._previous).getbbox()
-            if box:
-                # Align patches to JPEG blocks so edges stay consistent.
-                x, y, right, bottom = box
-                box = (
-                    x & ~15,
-                    y & ~15,
-                    min(w, (right + 15) & ~15),
-                    min(h, (bottom + 15) & ~15),
-                )
+            box = _changed_box(image, self._previous, self._lower)
 
-        x = y = 0
+        if box == full:
+            self._details.clear()
+            self._small_changes = 0
+        elif box and self._details:
+            self._small_changes += 1
+
         data = b""
-        if box:
-            x, y = box[:2]
-            data = _jpeg(image if box == full else image.crop(box), quality)
+        if self._details and not self.hidden and (not box or self._small_changes >= 4):
+            self._small_changes = 0
+            box, patch, data = self._refine(image, quality)
+        elif box and self._details:
+            self._lower = not self._lower
+            box, patch, data = self._refine(image, quality, box)
+        elif box:
+            self._lower = not self._lower if box != full else False
+            patch = image if box == full else image.crop(box)
+            data = _jpeg(patch, quality)
             if box == full:
                 self._refresh_at = start + REFRESH_SECONDS
-        self._previous = image
+            if not data:
+                data = _preview(patch)
+                # Rebuild the list on a new preview, never accumulate stale
+                # patches or blur a stationary detailed desktop every 15 s.
+                self._refresh_at = float("inf")
+                self._details = deque(
+                    (0, y, w, min(y + 128, h)) for y in range(0, h, 128)
+                )
+        if box == full:
+            self._previous = image
+        elif data:
+            # Only acknowledge pixels sent. Other edits remain dirty, even
+            # when a detail strip was sent instead of the latest change.
+            self._previous.paste(patch, box)
+        x, y = box[:2] if data else (0, 0)
         self.config = config
         self._encoded_display = self._sampled
         self.cost = round((time.monotonic() - start) * 1000, 1)
@@ -121,4 +240,5 @@ class RelayScreen(Screen):
 
     def cleanup(self):
         self._previous = None
+        self._details.clear()
         super().cleanup()

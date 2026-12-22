@@ -10,7 +10,7 @@ import av
 from aiortc.mediastreams import MediaStreamError
 from PIL import Image, ImageDraw, ImageChops, ImageStat
 
-from desktop.relay_video import MAX_JPEG, RelayScreen
+from desktop.relay_video import DETAIL_JPEG, MAX_JPEG, RelayScreen
 
 
 def decode(frame):
@@ -81,6 +81,84 @@ class TestRelayVideo(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([int(n > 150) for n in samples], [bit, 1 - bit, bit])
             self.assertEqual(source.getpixel((8, 8)), (128, 128, 128))
 
+    def test_refinement_keeps_edits_and_recovers_text(self):
+        image = Image.frombytes(
+            "RGB", (960, 540), random.Random(42).randbytes(960 * 540 * 3)
+        )
+        image.paste("black", (0, 0, 480, 40))
+        ImageDraw.Draw(image).text(
+            (8, 6), "Small text on a noisy desktop", fill="white"
+        )
+        screen = RelayScreen(lambda: image)
+        self.addCleanup(screen.stop)
+        first = screen.produce()
+        canvas = decode(first)
+        self.assertEqual(canvas.size, image.size)
+        self.assertLessEqual(len(first[-1]), MAX_JPEG)
+        self.assertTrue(screen._details)
+
+        # One input keeps changing near the bottom while the top is refined.
+        # Each patch must be current even after temporarily deferring the edit.
+        for i in range(100):
+            if i < 8:
+                image.paste("red", (0, 510, 12 + i * 10, 540))
+            if i == 8:
+                image.paste("lime", (932, 520, 960, 540))
+                image.paste("blue", (2, 100, 15, 115))
+            frame = screen.produce()
+            if not frame[-1]:
+                break
+            self.assertLessEqual(len(frame[-1]), DETAIL_JPEG)
+            canvas.paste(decode(frame), frame[2:4])
+        else:
+            self.fail("Stationary desktop never finished refining")
+        # An aligned, fully refined canvas matches a single full-quality JPEG.
+        encoded = io.BytesIO()
+        image.save(encoded, "JPEG", quality=86, subsampling=0)
+        reference = decode((encoded.getvalue(),))
+        self.assertIsNone(ImageChops.difference(canvas, reference).getbbox())
+        self.assertFalse(screen.produce()[-1])
+
+    def test_distant_changes_do_not_starve(self):
+        image = Image.new("RGB", (960, 540), "white")
+        screen = RelayScreen(lambda: image)
+        self.addCleanup(screen.stop)
+        canvas = decode(screen.produce())
+        image.paste("blue", (916, 510, 960, 540))
+        for color in ("black", "red"):
+            image.paste(color, (0, 0, 24, 24))
+            frame = screen.produce()
+            patch = decode(frame)
+            self.assertLess(patch.width, 100)
+            canvas.paste(patch, frame[2:4])
+        self.assertLess(canvas.getpixel((938, 524))[0], 20)
+        self.assertGreater(canvas.getpixel((938, 524))[2], 215)
+        self.assertTrue(screen.produce()[-1])  # Final red edit still pending.
+        self.assertFalse(screen.produce()[-1])
+
+    def test_no_stale_detail_after_mode_change_or_new_full_frame(self):
+        image = Image.frombytes(
+            "RGB", (1920, 1080), random.Random(123).randbytes(1920 * 1080 * 3)
+        )
+        screen = RelayScreen(lambda: image)
+        self.addCleanup(screen.stop)
+        self.assertLessEqual(len(screen.produce()[-1]), MAX_JPEG)
+        image = image.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        update = screen.produce()
+        self.assertEqual(decode(update).size, image.size)
+        self.assertLessEqual(len(update[-1]), MAX_JPEG)
+        self.assertTrue(screen._details)
+        screen.mode = 1
+        update = screen.produce()
+        self.assertEqual(decode(update).size, (1280, 720))
+        self.assertLessEqual(len(update[-1]), MAX_JPEG)
+        self.assertTrue(screen._details)
+        image.paste("lime", (0, 0, *image.size))
+        screen.force_key = True
+        self.assertEqual(decode(screen.produce()).size, (1280, 720))
+        self.assertFalse(screen.produce()[-1])
+        self.assertFalse(screen._details)
+
     async def test_noisy_frame_pacing_and_cleanup(self):
         image = Image.frombytes(
             "RGB", (1920, 1080), random.Random(42).randbytes(1920 * 1080 * 3)
@@ -92,13 +170,17 @@ class TestRelayVideo(unittest.IsolatedAsyncioTestCase):
             frame = await screen.recv()
             self.assertLessEqual(len(frame[-1]), MAX_JPEG)
             self.assertEqual(decode(frame).size, (1920, 1080))
-            self.assertGreater(screen.next_frame - screen.start, 0.15)
+            self.assertLessEqual(MAX_JPEG, 160 * 1024)
+            self.assertGreaterEqual(
+                screen.next_frame - screen.start, 8 * len(frame[-1]) / 12_000_000
+            )
             self.assertIn("JPEG", screen.name)
             screen.hidden = True
             self.assertGreaterEqual(screen.period(), 0.5)
         finally:
             await screen.aclose()
         self.assertIsNone(screen._previous)
+        self.assertFalse(screen._details)
         with self.assertRaises(MediaStreamError):
             await screen.recv()
 

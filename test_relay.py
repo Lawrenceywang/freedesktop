@@ -97,6 +97,16 @@ class PacketTest(unittest.TestCase):
         ):
             self.assertIsNone(relay.control_connection())
 
+    def test_cancel_while_control_socket_is_connecting(self):
+        client = relay.HttpClient()
+        conn = Mock(sock=None)
+        conn.request.side_effect = lambda *args, **kwargs: client.close()
+        with patch.object(relay, "control_connection", return_value=conn):
+            with self.assertRaises(ConnectionAbortedError):
+                relay.get_batch(client, "https://ppng.io/test", 1, self.cipher)
+        conn.close.assert_called_once()
+        conn.getresponse.assert_not_called()
+
     def test_packet_limits(self):
         valid = [["ping", 7]] * 32
         self.assertEqual(
@@ -138,7 +148,12 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
             self.assertRaisesRegex(ValueError, "handshake"),
         ):
             await relay.run_relay(
-                Mock(), os.urandom(64), viewer="", connected=Mock(), revoke=Mock()
+                Mock(),
+                os.urandom(64),
+                viewer="",
+                connected=Mock(),
+                revoke=Mock(),
+                confirm_ticket=Mock(),
             )
         capture.assert_not_called()
 
@@ -182,6 +197,7 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
                         os.urandom(64),
                         viewer="",
                         connected=connected,
+                        confirm_ticket=Mock(),
                         revoke=Mock(),
                     )
                 connected.assert_not_called()

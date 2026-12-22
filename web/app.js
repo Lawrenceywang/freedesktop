@@ -1,10 +1,30 @@
 const $ = id => document.getElementById(id)
 const video = $('screen')
-let active = null, tipTimer
+let active = null, tipTimer, pageSuspended = false
 
 function status(message, error = false) {
+  if (!$('recovering').hidden) {
+    $('recoveryStatus').textContent = '第 ' + active.attempt + ' / ' + backoff.length + ' 次 · ' + message
+    return
+  }
   $('status').textContent = message
   $('status').classList.toggle('error', error)
+}
+
+function recoveryPanel(reason) {
+  const show = !!reason
+  const entering = show && $('recovering').hidden
+  $('room').classList.toggle('recovering', show)
+  $('recovering').hidden = !show
+  $('recoveryReason').textContent = reason || ''
+  $('recoveryStatus').textContent = ''
+  if (entering) {
+    $('gate').hidden = true
+    $('room').hidden = false
+    $('stopRecovery').focus({ preventScroll: true })
+  } else if (!show) {
+    $('stopRecovery').blur()
+  }
 }
 
 function note(message) {
@@ -62,7 +82,7 @@ function switchDisplay(s, id) {
   // Wait for the host before accepting coordinates for the newly selected screen.
   s.screenTimer = setTimeout(() => {
     if (active === s && s.pendingDisplay != null) reconnect(s, '显示器未响应。')
-  }, 5000)
+  }, s.relay ? 15000 : 5000)
 }
 
 function displayButton(m, current, side = '') {
@@ -127,8 +147,10 @@ function send(s, data, motion = false) {
 
 function opened(s) {
   if (active !== s) return
+  s.retryLogin = null
   clearTimeout(s.deadline)
   clearTimeout(s.expiry)
+  recoveryPanel(null)
   s.opened = s.lastTick = s.visibleSince = s.confirmed = performance.now()
   $('toggle').disabled = false
   $('gate').hidden = true
@@ -141,14 +163,14 @@ function opened(s) {
   for (const el of document.querySelectorAll('dd')) el.textContent = '—'
   $('path').textContent = s.relay ? 'HTTPS · ppng.io' : 'WebRTC'
   $('probe').hidden = !!s.relay
-  $('result').textContent = s.relay ? '直连不可用，正在使用加密中继。静止时仅传送变化区域，操作延迟可能较高。' :
+  $('result').textContent = s.relay ? s.relayReason + '正在使用加密中继，操作延迟可能较高。' :
     '测量控制消息发出到视频标记显示的时间。左上角会短暂闪烁，不含应用处理时间。'
   $('result').classList.remove('over')
   setNative(s, !!s.native)
   bindInput(s)
   selectMode(s, $('mode').value)
-  if (s.relay) note('已切换到加密中继 · 延迟可能较高')
-  else if (s.attempt) note(s.wantsControl ? '已重新连接' : '已重新连接 · 控制已暂停')
+  if (s.attempt) note(s.wantsControl ? '已重新连接' : '已重新连接 · 控制已暂停')
+  else if (s.relay) note('已切换到加密中继 · 延迟可能较高')
   else note(navigator.maxTouchPoints ? '点按左键 · 长按右键 · 双指滚动' : '已连接 · 可操作')
   visibility(s)
   s.watch = setInterval(() => monitor(s), 1000)
@@ -164,6 +186,7 @@ function panel(open) {
 
 function retire(s, logout) {
   s.closing = true
+  s.retryLogin = null
   panel(false)
   s.release?.()
   if (logout && s.opened) send(s, ['bye'])
@@ -187,19 +210,21 @@ function retire(s, logout) {
   $('display').hidden = true
   $('display').replaceChildren()
   $('display').removeAttribute('aria-busy')
-  $('room').hidden = $('composer').hidden = true
-  $('gate').hidden = false
+  $('composer').hidden = true
   $('typed').value = ''
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
 }
 
 function finish(s, message, error = true) {
   if (!s || s !== active || s.closing) return
   retire(s, true)
+  recoveryPanel(null)
+  $('room').hidden = true
+  $('gate').hidden = false
   $('cancel').hidden = true
   $('go').hidden = $('username').disabled = $('password').disabled = false
   status(message, error)
-  if (error) $('password').focus()
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+  if (error) $('status').scrollIntoView({ block: 'nearest' })
 }
 
 const backoff = [500, 1800, 4000, 8000, 10000]
@@ -207,35 +232,37 @@ const backoff = [500, 1800, 4000, 8000, 10000]
 function reconnect(s, reason) {
   if (active !== s || s.closing) return
   if (s.leaving) return finish(s, '已断开连接。', false)
-  if (!s.resume) return finish(s, reason)
+  if (!s.resume) return finish(s, s.opened ? reason + '未收到恢复凭据，请重新登录。' : reason)
   const stable = s.opened && performance.now() - s.opened >= 30000
   const index = stable ? 0 : s.attempt || 0
   const until = stable || !s.until ? Date.now() + 55000 : s.until
-  const failed = '自动重连未成功，请检查主机和网络后重新登录。'
+  const failed = reason + ' 自动重连未成功，请检查主机和网络后重新登录。'
   if (index >= backoff.length || Date.now() >= until) return finish(s, failed)
   const next = {
     cancel: new AbortController(), resume: s.resume, attempt: index + 1, until,
-    retryRelay: !!s.relay || !!s.retryRelay,
+    retryRelay: !!s.relay || !!s.retryRelay, relayReason: s.relayReason,
     native: s.native, preferredDisplay: s.pendingDisplay ?? s.display ?? s.preferredDisplay,
     wantsControl: !!s.wantsControl && !document.hidden
   }
   retire(s, false)
   active = next
+  recoveryPanel(reason)
   next.expiry = setTimeout(() => finish(next, failed), until - Date.now())
-  status('连接中断，正在自动重连 ' + next.attempt + ' / ' + backoff.length)
+  status('操作已暂停，正在恢复连接…')
   const retry = () => {
     if (next !== active) return
     if (Date.now() >= until) return finish(next, failed)
-    if (document.hidden || navigator.onLine === false) {
+    if (pageSuspended || document.hidden || navigator.onLine === false) {
       next.wantsControl = false
       status('等待网页回到前台或网络恢复…')
       next.retry = setTimeout(retry, 1000)
       return
     }
-    next.deadline = setTimeout(() => reconnect(next, failed), 35000)
+    status('正在联系 Linux 主机…')
+    next.deadline = setTimeout(() => reconnect(next, '重新联系主机超时。'), 35000)
     connect(next).catch(error => {
       if (error instanceof LoginExpired) finish(next, error.message)
-      else reconnect(next, failed)
+      else reconnect(next, connectionError(error, '重新连接'))
     })
   }
   next.retry = setTimeout(retry, backoff[index])
@@ -243,22 +270,43 @@ function reconnect(s, reason) {
 
 function start() {
   if (active) return
-  const s = active = { cancel: new AbortController() }
+  document.activeElement?.blur()
   const username = $('username').value.trim()
   const password = $('password').value
   $('password').value = ''
   $('username').disabled = $('password').disabled = $('go').hidden = true
   $('cancel').hidden = false
   status('正在联系 Linux 主机…')
+  beginLogin(username, password)
+}
+
+function beginLogin(username, password, previous) {
+  const s = active = { cancel: new AbortController() }
   s.deadline = setTimeout(() => finish(s, '连接超时，请检查用户名、密码和主机状态。'), 38000)
-  connect(s, username, password).catch(error => {
+  const attempt = () => connect(s, username, password).catch(error => {
     if (active === s && !s.cancel.signal.aborted) finish(s, connectionError(error, '连接主机'))
   })
+  if (previous) {
+    s.retryRelay = previous.relay
+    s.relayReason = previous.relayReason
+    status('连接在建立时中断，正在重新联系主机…')
+    s.retry = setTimeout(attempt, 2200)
+    return
+  }
+  // A failed offer or a closed video response can precede the very first
+  // ticket. Allow one fresh handshake, only until opened() or cancellation.
+  if (document.documentElement.dataset.signaling === 'public') {
+    s.retryLogin = () => {
+      retire(s, false)
+      beginLogin(username, password, s)
+    }
+  }
+  attempt()
 }
 
 if (document.documentElement.dataset.signaling === 'public' && new URLSearchParams(location.search).get('relay') === '1') {
   const auto = document.createElement('a')
-  auto.href = '?v=0.2.3'
+  auto.href = '?v=0.2.4'
   auto.textContent = '改为优先直连'
   $('relayInfo').replaceChildren('仅用中继，已跳过直连 · ', auto)
 }
@@ -267,6 +315,9 @@ $('password').oninput = () => {
 }
 $('join').onsubmit = event => { event.preventDefault(); start() }
 $('cancel').onclick = () => finish(active, '已取消。', false)
+$('stopRecovery').onclick = () => {
+  if (!$('recovering').hidden) finish(active, '已停止自动重连。', false)
+}
 $('bye').onclick = async () => {
   const s = active
   if (!s || s.leaving) return
@@ -321,4 +372,16 @@ $('full').onclick = async () => {
     else await $('room').requestFullscreen()
   } catch { note('此浏览器不支持页面全屏，请横屏使用') }
 }
-window.addEventListener('pagehide', () => finish(active, '已断开连接。', false))
+// A page kept in the back/forward cache may resume its in-memory session.
+// A genuine exit drops the ticket. Never persist login or recovery secrets.
+window.addEventListener('pagehide', event => {
+  if (event.persisted && active?.resume && !active.leaving) {
+    pageSuspended = true
+    active.wantsControl = false
+    reconnect(active, '网页已暂停，返回后将尝试恢复连接。')
+  } else {
+    finish(active, '已断开连接。', false)
+  }
+})
+window.addEventListener('pageshow', () => { pageSuspended = false })
+if (document.wasDiscarded) status('系统已回收此页面，请重新登录。', true)

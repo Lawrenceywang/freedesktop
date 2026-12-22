@@ -44,10 +44,17 @@ label { display: block; font-size: 14px; margin-bottom: 7px }
 #relayInfo { font-size: 12px; margin: 12px 0 0; text-align: center }
 #relayInfo a { color: var(--blue); text-underline-offset: 3px }
 [data-signaling="hosted"] #relayInfo { display: none }
-#status { margin: 14px 0 0; color: var(--mint) }
+#status { margin: -10px 0 16px; color: var(--mint) }
 #status:empty { display: none }
 #status.error, #result.over { color: #ffb493 }
-#room { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: #05080d }
+#room { position: relative; height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: #05080d }
+#room.recovering > :not(#recovering) { visibility: hidden; pointer-events: none }
+#recovering { position: absolute; inset: 0; display: flex; padding: 16px; overflow: auto; background: #080e18 }
+#recovering > div { margin: auto; width: min(100%, 390px); padding: 22px; border: 1px solid var(--edge); border-radius: 18px; background: #151e2c }
+#recoveryTitle { margin: 0; font-size: 21px }
+#recoveryReason { margin: 10px 0; color: #ffcaad }
+#recoveryStatus { margin: 12px 0 18px; color: var(--blue) }
+#stopRecovery { width: 100%; min-height: 44px }
 header, footer, #composer { display: flex; align-items: center; gap: 8px; flex: none; background: #101721; padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left)) }
 header { border-bottom: 1px solid #253245; padding-top: max(8px, env(safe-area-inset-top)) }
 header strong { margin-right: 6px }

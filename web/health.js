@@ -13,7 +13,8 @@ function holdInput(s) {
   s.syncControl()
   $('toggle').disabled = true
   $('toggle').textContent = '恢复中…'
-  if ($('mode').value === 'auto' && s.target === 2) selectMode(s, 1)
+  // Changing relay resolution here would queue another full frame.
+  if (!s.relay && $('mode').value === 'auto' && s.target === 2) selectMode(s, 1)
   note('网络波动，已暂停输入，正在恢复…')
 }
 
@@ -51,8 +52,8 @@ function receiveHeartbeat(s, [kind, stamp, a, b, mode, sync]) {
 }
 
 function visibility(s) {
-  // Relay opens on its first decoded full image. Requesting it again
-  // immediately would queue a second full desktop ahead of the first pong.
+  // The relay handshake already delivered a full image. Don't queue
+  // another full desktop ahead of the first pong.
   const initialRelay = s.relay && !s.wasHidden && !document.hidden
   if (!initialRelay) send(s, ['visible', !document.hidden])
   s.wasHidden = document.hidden
@@ -78,7 +79,7 @@ function monitor(s) {
   if (s.relay) {
     // A complete screen update also flushes small control replies from
     // buffering mobile networks, including when running with an older host.
-    if (now - (s.lastRelayFrame ?? s.opened) > 2500 && now - (s.recoveryFrame ?? 0) > 4000) {
+    if (now - (s.lastRelayBytes ?? s.lastRelayFrame ?? s.opened) > 4000 && now - (s.recoveryFrame ?? 0) > 4000) {
       s.recoveryFrame = now
       send(s, ['keyframe'])
     }

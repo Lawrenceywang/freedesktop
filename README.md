@@ -1,14 +1,14 @@
-# freedesktop · 网页 0.2.3
+# freedesktop · 0.2.4
 
-[打开手机和 Windows 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.3) · [下载 Ubuntu 快连包](https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz)
+[打开手机和 Windows 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.4) · [下载 Ubuntu 快连包](https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz)
 
 Windows 和手机用浏览器控制已登录的 Linux Xorg 桌面。Linux 窗口显示本机 ID 和 6 位数字密码，网页上的**用户名就是本机 ID**。ID 和密码在重启后保留。一个 Linux 窗口同时接受一台控制端。
 
 ## 手机跨网络连接
 
-通常请打开[优先直连入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.3)。只有直连经常失败时才用[仅中继入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.3&relay=1)。后者的网址带有 `relay=1`，即使两端能直连也会跳过探测。点“改为优先直连”即可切回。手机无需填写 TURN 地址或设置端口转发。
+通常请打开[优先直连入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.4)。只有直连经常失败时才用[仅中继入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.4&relay=1)。后者的网址带有 `relay=1`，即使两端能直连也会跳过探测。点“改为优先直连”即可切回。手机无需填写 TURN 地址或设置端口转发。
 
-**网页 0.2.3 配合 Linux 快连 0.2.2 使用**。已运行 0.2.2 的主机无需重启。网页为中继第一次握手预留 16 秒，以免主机还在等待 WebRTC 时，请求就被取消。收到主机加密确认后，无需继续等待 HTTP 回执。
+**本次升级请同时更新 Linux 快连和网页到 0.2.4**。关闭旧的 Linux 窗口再打开一次，手机用上面的优先直连入口。点击桌面顶部的往返时间，在连接详情中查看线路和转入中继的原因。
 
 使用公共网页时先尝试 WebRTC 直连。如果连接未能建立，或浏览器没有可用的 ICE 地址或 H.264 解码器，双方会切换到 [Piping Server](https://github.com/nwtgck/piping-server) 的 ppng.io 公共实例。页面显示「加密中继」。中继需要双方都能访问 ppng.io，依赖该公共服务的可用性，可能有数百毫秒甚至更长延迟。使用 `--direct` 可以拒绝中继。专用站点保留自己的 TURN 配置，不能自动转到公共服务。
 
@@ -30,9 +30,9 @@ Windows 和手机用浏览器控制已登录的 Linux Xorg 桌面。Linux 窗口
 | 使用方式 | 网页 | 网络条件 |
 | --- | --- | --- |
 | 专用公网服务，推荐 | 下方部署的 HTTPS 域名 | 两端主动向外建立连接。可通过 TURN 中继跨运营商、移动网络和部分受限网络 |
-| 公共信令 | [GitHub Pages 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.3)，也可在电脑本地打开下载的 `freedesktop.html` | WebRTC 优先，直连失败时通过 ppng.io 加密中继。手机不需流式上传或 WebCodecs |
+| 公共信令 | [GitHub Pages 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.4)，也可在电脑本地打开下载的 `freedesktop.html` | WebRTC 优先，直连失败时通过 ppng.io 加密中继。手机不需流式上传或 WebCodecs |
 
-没有配置专用服务时，Linux 窗口显示 GitHub Pages 地址。手机打开后应看到「连接 Linux 桌面 0.2.3」和用户名、密码两个输入框。如果仍看到旧版配对文件入口，请使用上方带版本号的链接。配置了专用服务后，改用 Linux 窗口显示的专用域名，公共网页无法连接专用服务上的设备。
+没有配置专用服务时，Linux 窗口显示 GitHub Pages 地址。手机打开后应看到「连接 Linux 桌面 0.2.4」和用户名、密码两个输入框。如果仍看到旧版配对文件入口，请使用上方带版本号的链接。配置了专用服务后，改用 Linux 窗口显示的专用域名，公共网页无法连接专用服务上的设备。
 
 ## 部署公网服务
 
@@ -71,15 +71,15 @@ docker compose up -d
 | 流畅 | 1280×720 | 60 fps | 6 Mbps |
 | 省流 | 960×540 | 45 fps | 2.8 Mbps |
 
-上表为 WebRTC 上限。加密 HTTPS 中继使用 JPEG 局部更新，首帧及切屏均发送完整画面，静止时不重复发送相同图像。省流和流畅最高 18 fps，清晰与原生最高 1080p、15 fps。网页会显示控制往返，中继不提供 WebRTC 视频标记测量。浏览器长时间挂起或解码确认超时，中继会停止并释放输入。
+上表为 WebRTC 上限。加密 HTTPS 中继使用 JPEG 局部更新，首帧和切屏先发完整画面。画面超过 144 KiB 时先发预览，再按最新桌面分块恢复细节。画布和操作坐标保持不变。省流和流畅最高 18 fps，清晰与原生最高 1080p、15 fps。网页会显示控制往返，中继不提供 WebRTC 视频标记测量。浏览器长时间挂起或解码确认超时，中继会停止并释放输入。
 
 ## 操作与延迟
 
 - 电脑支持鼠标、滚轮、拖动和物理键盘。手机支持点按左键、长按右键、单指拖动、双指滚动。底部工具栏可以横向滚动。点 **键盘** 使用系统输入法，点 **发送** 提交文字。中文依赖 Linux 应用支持 GTK / IBus Unicode 输入，英文符号按 US 键盘布局处理。部分系统快捷键会被本地系统或浏览器拦截。
-- 切到后台暂停控制并将画面降到 2 fps，回到网页点 **恢复控制**。失焦、掉线和停止共享时释放按键。主机在浏览器计时器受限时主动探测，WebRTC 前台和后台分别容忍 18 秒和 90 秒的完全失联。
+- 切到后台暂停控制并将画面降到 2 fps，回到网页点 **恢复控制**。失焦、掉线和停止共享时释放按键。主机在浏览器计时器受限时主动探测，前台和后台分别容忍 18 秒和 90 秒的完全失联。浏览器被系统回收后需要重新登录。
 - 控制与鼠标移动两条通道都能回传最近一次控制心跳的确认。前台超过 3 秒没有确认会暂停输入，Linux 在 4 秒收不到有序心跳时释放按键。恢复后会保留手动暂停状态。WebRTC 超过 12 秒仍无确认或连接已断开时，网页会在 55 秒内最多重连 5 次。可随时取消。
-- 加密中继掉线时重连继续走中继。网页超过 4 秒没有新鲜心跳先暂停输入，已认证的迟到回执仍可证明连接存活。屏幕静止时，主机会填充小包以促使移动网络及时转发。连续 18 秒没有任何控制确认时才触发超时重连。
-- 自动重连使用只驻留在内存的临时凭据，经已建立的 WebRTC 通道下发，掉线后 60 秒内有效。连接恢复时更换凭据。手动断开、关闭网页、重新启动 Linux 共享或超时后需要重新登录。升级时请同时更新 Linux 端和网页。
+- 加密中继收到首帧并确认操作通道后才进入桌面。掉线时会显示原因和重连进度，继续用中继尝试恢复。网页超过 4 秒没有新鲜心跳先暂停输入，已认证的迟到回执仍可证明连接存活。屏幕静止时，主机会填充小包以促使移动网络及时转发。连续 18 秒没有任何控制确认时才触发超时重连。
+- 自动重连使用只驻留在内存的临时凭据，经已建立的 WebRTC 或加密中继通道下发，掉线后 60 秒内有效。连接恢复时更换凭据。中继重连过程中，如果新凭据还没送达就再次断线，可在原有效期内重试。网页确认收到新凭据后，原凭据立即失效。手动断开、关闭网页、重新启动 Linux 共享或超时后需要重新登录。升级时请同时更新 Linux 端和网页。
 - **50 ms 是控制消息到画面回显的目标**。点上方的往返时间打开连接详情。网络往返、控制往返、采集编码、接收缓冲和解码各自统计，有重叠。点 **测量画面回显** 时，主机在下一次采集时给视频左上角临时加标记。浏览器识别实际返回的视频帧，使用预计显示时间统计 20 次采样的中位数和 P95。不含应用处理、物理显示器响应或手指按下到浏览器收到事件的时间。浏览器不支持视频帧回调时无法测量。
 - 主机固定使用 CPU x264 低延迟编码，跳过可能导致进程崩溃的 NVIDIA 驱动初始化。CPU 负载高时可选省流量档。尽量使用低往返的直连或就近的 TURN 节点。实际公网时延受距离、拥塞、设备性能和屏幕刷新率影响。
 
@@ -114,6 +114,8 @@ python3 test_relay_browser.py --buffered
 python3 test_relay_browser.py --relay-only
 python3 test_relay_browser.py --slow-control
 python3 test_relay_browser.py --aborted
+python3 test_relay_browser.py --large-first
+python3 test_relay_browser.py --reconnect
 python3 test_local_viewer.py
 ```
 

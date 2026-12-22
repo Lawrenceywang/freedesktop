@@ -19,9 +19,11 @@ async function relayDirection(bytes, name, usage) {
   }
 }
 
+class RelayClosed extends Error {}
+
 // Read exactly one field even if HTTP chunks split the length or contain
 // several frames. Never concatenate an unbounded backlog of compressed data.
-function relayReader(reader) {
+function relayReader(reader, progress) {
   let chunk = new Uint8Array(0)
   return async length => {
     const result = new Uint8Array(length)
@@ -29,8 +31,9 @@ function relayReader(reader) {
     while (written < length) {
       if (!chunk.length) {
         const next = await reader.read()
-        if (next.done) throw Error('中继视频流已结束。')
+        if (next.done) throw new RelayClosed('中继视频流已结束。')
         chunk = next.value
+        progress()
         continue
       }
       const n = Math.min(chunk.length, length - written)
@@ -204,7 +207,8 @@ async function runRelay(s, secret, receive) {
   async function download() {
     const response = await fetch(down.url, opts)
     if (!response.ok || !response.body) throw Error('中继视频请求失败，HTTP ' + response.status)
-    const read = relayReader(response.body.getReader())
+    status('加密中继已接通，正在接收首帧…')
+    const read = relayReader(response.body.getReader(), () => { s.lastRelayBytes = performance.now() })
     const canvas = $('relayScreen')
     const context = canvas.getContext('2d', { alpha: false })
     const pending = []
@@ -243,12 +247,12 @@ async function runRelay(s, secret, receive) {
           s.relayFrames++
           lastDrawn = index
           if (initial) {
-            channel.readyState = 'open'
-            opened(s)
-            check()
+            // A decoded picture proves downstream delivery only. Wait for
+            // Linux to acknowledge the return path before enabling input.
+            status('已收到画面，正在确认操作通道…')
             flush(true)
           }
-          if (initial || resize) fit()
+          if (resize && s.opened) fit()
         } finally {
           image.close?.()
         }
@@ -257,6 +261,16 @@ async function runRelay(s, secret, receive) {
         lastDrawn = index
       }
       s.lastRelayFrame = performance.now()
+      if (!s.opened) {
+        const i = pending.findIndex(event => event[0] === 'resume' && typeof event[1] === 'string' && event[1])
+        if (i < 0) continue
+        receive(pending.splice(i, 1)[0])
+        check()
+        channel.readyState = 'open'
+        opened(s)
+        check()
+        fit()
+      }
       for (const event of pending) {
         check()
         receive(event)

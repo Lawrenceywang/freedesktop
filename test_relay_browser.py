@@ -2,16 +2,21 @@
 
 The default case drops the WebRTC answer. Pass --no-ice or --no-h264 to
 simulate missing capabilities, --buffered to hold small downstream updates
-for 16 KiB, --relay-only to test an explicit ?relay=1 connection, or
---slow-control to delay hello and suppress the first control POST receipt.
+for 16 KiB, --relay-only to test an explicit ?relay=1 connection,
+--slow-control to delay hello and suppress the first control POST receipt,
+--large-first for a noisy initial desktop behind a block-buffering proxy,
+or --reconnect to interrupt streams before and after ticket delivery.
 """
 
 import argparse
 import asyncio
 from collections import defaultdict
+from io import BytesIO
 from pathlib import Path
+from random import Random
 from unittest.mock import Mock, patch
 
+from PIL import Image
 from playwright.async_api import async_playwright, expect
 
 import host
@@ -20,7 +25,7 @@ from desktop.envelope import room
 from desktop.peer import new_peer
 from desktop.relay import RelayScreen
 from desktop.signaling import Settings
-from test_browser import DualDisplay
+from test_browser import DualDisplay, expect_recovery
 
 
 HEADERS = (
@@ -28,14 +33,38 @@ HEADERS = (
     b"Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type\r\n"
     b"Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
 )
+BLOCK = 16 * 1024
+FORCED = {"relay-only", "slow-control", "aborted", "large-first", "reconnect"}
+
+
+def large_desktop():
+    """Keep a blue center marker between two deterministic noisy side panels."""
+    display = DualDisplay()
+    frame = display.grab(display.monitors[2])
+    w, h = frame.size
+    noise = Image.frombytes("L", (w, h), Random(24).randbytes(w * h))
+    # Size the fixture using the original full-resolution 4:4:4 settings,
+    # independently of any future changes to the production encoder.
+    for side in (608, 672, 544, 736, 480):
+        image = Image.new("RGB", (w, h), (34, 136, 170))
+        for x in (0, w - side):
+            image.paste(noise.crop((x, 0, x + side, h)), (x, 0))
+        encoded = BytesIO()
+        image.save(encoded, "JPEG", quality=86, subsampling=0)
+        if 768 * 1024 < encoded.tell() < 1024 * 1024:
+            frame.raw = bytearray(image.convert("RGBA").tobytes("raw", "BGRA"))
+            print("Legacy JPEG fixture bytes", encoded.tell())
+            return display
+    raise AssertionError("expected a first JPEG above the old 768 KiB queue limit")
 
 
 class LoopbackPipe:
     """Pair GET and POST in either order, optionally delaying small video chunks."""
 
-    def __init__(self, profile, *, buffered=False, slow_control=False):
-        self.buffered = buffered
-        self.slow_control = slow_control
+    def __init__(self, profile, scenario):
+        self.scenario = scenario
+        self.video_stream = None
+        self.streams = 0
         self.withheld = 0
         self.inbox = "/fd-remote2-" + room(profile.username, profile.password)
         self.messages = []
@@ -57,6 +86,22 @@ class LoopbackPipe:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    def drop_video(self):
+        # Cut both sockets at the proxy, leaving the original signaling path
+        # available for new requests. Do not invoke the app's reconnect logic.
+        download, upload = self.video_stream
+        self.video_stream = None
+        download.transport.abort()
+        upload.transport.abort()
+        # Release the host's outstanding control polls on the old stream too.
+        for path, waiting in self.receivers.items():
+            if path.startswith("/fd3-"):
+                while not waiting.empty():
+                    writer, done = waiting.get_nowait()
+                    writer.transport.abort()
+                    if not done.done():
+                        done.set_result(None)
+
     async def handle(self, reader, writer):
         task = asyncio.current_task()
         self.handlers.add(task)
@@ -75,13 +120,16 @@ class LoopbackPipe:
                 return
             if method == "POST":
                 target, done = await self.receivers[path].get()
+                if headers.get("transfer-encoding", "").lower() == "chunked":
+                    self.video_stream = (target, writer)
+                    self.streams += 1
                 try:
                     await self.transfer(path, reader, headers, target)
                 finally:
                     if not done.done():
                         done.set_result(None)
                 if (
-                    self.slow_control
+                    self.scenario == "slow-control"
                     and path.startswith("/fd3-")
                     and path.endswith("-1")
                 ):
@@ -133,7 +181,27 @@ class LoopbackPipe:
             if not size:
                 await emit(b"")
                 return
-            if not self.buffered:
+            if self.scenario == "reconnect" and self.streams == 1:
+                # The initial download fails before there is a ticket at all.
+                self.drop_video()
+                return
+            if self.scenario == "reconnect" and self.streams == 3:
+                # Lose the replacement ticket after the first screen was
+                # decoded and acknowledged during the recovery handshake.
+                if not first_frame:
+                    self.drop_video()
+                    return
+                first_frame = False
+            if self.scenario == "large-first":
+                # Never forward a partial block, even on the first frame.
+                pending.extend(data)
+                boundary = 64 * 1024
+                ready = len(pending) // boundary * boundary
+                if ready:
+                    await emit(bytes(pending[:ready]))
+                    del pending[:ready]
+                continue
+            if self.scenario != "buffered":
                 await emit(data)
                 continue
             # HTTP chunk boundaries need not match encrypted frame boundaries.
@@ -147,7 +215,7 @@ class LoopbackPipe:
                 await emit(bytes(pending[:end]))
                 del pending[:end]
                 first_frame = False
-            if len(pending) >= 16 * 1024:
+            if len(pending) >= BLOCK:
                 await emit(bytes(pending))
                 pending.clear()
 
@@ -261,7 +329,7 @@ async def expect_frame(page, index):
     for _ in range(100):
         red, _, blue, _ = await canvas.evaluate("""surface => {
             const ctx = document.createElement('canvas').getContext('2d')
-            ctx.drawImage(surface, 0, 0, 1, 1)
+            ctx.drawImage(surface, surface.width >> 1, surface.height >> 1, 1, 1, 0, 0, 1, 1)
             return [...ctx.getImageData(0,0,1,1).data]
         }""")
         # DualDisplay supplies red on screen 1 and blue on the primary.
@@ -269,6 +337,14 @@ async def expect_frame(page, index):
             return
         await asyncio.sleep(0.05)
     raise AssertionError(f"no decoded pixels from display {index}")
+
+
+async def wait_for_ticket(page):
+    for _ in range(80):
+        if await page.evaluate("!!active?.resume?.ticket"):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("no reconnect ticket within 4s of the first frame")
 
 
 async def viewer(browser, pipe, profile, device, scenario):
@@ -279,7 +355,7 @@ async def viewer(browser, pipe, profile, device, scenario):
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     html = (Path(__file__).parent / "docs/index.html").read_text(encoding="utf8")
-    forced = scenario in ("relay-only", "slow-control", "aborted")
+    forced = scenario in FORCED
     entry = pipe.base + ("?relay=1" if forced else "")
 
     async def local_only(route):
@@ -312,12 +388,34 @@ async def viewer(browser, pipe, profile, device, scenario):
             print("PASS aborted relay request reports a handshake timeout")
             return
         canvas = page.locator("#relayScreen")
-        await expect(canvas).to_be_visible(timeout=20000)
+        await expect(canvas).to_be_visible(
+            timeout=9000 if scenario == "large-first" else 20000
+        )
         await expect(page.locator("#route")).to_contain_text("中继")
+        reason = {
+            "timeout": "未提供 STUN 映射地址",
+            "no-ice": "未找到 WebRTC 网络地址",
+            "no-h264": "未启用 H.264",
+            "buffered": "未启用 H.264",
+        }.get(scenario, "已跳过直连")
+        await expect(page.locator("#result")).to_contain_text(reason)
         if scenario == "timeout":
             assert await page.evaluate("window.answerDropped === true")
             assert pipe.messages[:3] == ["H", "L", "O"], pipe.messages
         await expect_frame(page, 2)
+        if scenario == "reconnect":
+            await wait_for_ticket(page)
+            assert await page.evaluate("!active.retryLogin")
+            await page.evaluate("() => { window.oldChannel = active.channel }")
+            pipe.drop_video()
+            await expect_recovery(page, timeout=20000)
+            await expect_frame(page, 2)
+            await wait_for_ticket(page)
+            assert await page.evaluate(
+                "active.channel !== oldChannel && active.relay && !!active.attempt"
+            )
+            assert pipe.video_stream is not None
+            await canvas.tap()
         if scenario == "slow-control":
             for _ in range(60):
                 slow = await page.evaluate("window.slow")
@@ -330,15 +428,22 @@ async def viewer(browser, pipe, profile, device, scenario):
             assert 0 <= slow["abortedAt"] - slow["appliedAt"] < 1500, slow
             await expect(page.locator("#gate")).to_be_hidden()
             await expect(canvas).to_be_visible()
-        if scenario == "buffered":
+        if scenario in ("buffered", "large-first"):
             # The first picture alone cannot prove that small authenticated
             # replies still arrive once the desktop has become static.
             await page.evaluate("() => { window.idleSession = active }")
+            if scenario == "large-first":
+                await wait_for_ticket(page)
             await page.wait_for_timeout(16000)
             assert await page.evaluate("""active === window.idleSession &&
                 !!active?.resume?.ticket && Number.isFinite(active.rtt) &&
                 !active.holding && active.confirmed > active.opened""")
-            assert await page.evaluate("window.dropped === 2")
+            if scenario == "buffered":
+                assert await page.evaluate("window.dropped === 2")
+            else:
+                # Live heartbeats alone cannot establish that the full
+                # desktop continues to refine on a congested transport.
+                assert await page.evaluate("active.relayFrames >= 3")
             await expect(page.locator("#gate")).to_be_hidden()
             await expect(canvas).to_be_visible()
             await expect(page.locator("#rtt")).to_contain_text("ms")
@@ -361,7 +466,9 @@ async def viewer(browser, pipe, profile, device, scenario):
             for args in calls
             if args[0][0] == "mouse" and args[0][3] in ("down", "up")
         ]
-        expected = [("down", 1280), ("up", 1280)] if scenario == "buffered" else []
+        expected = []
+        if scenario in ("buffered", "large-first", "reconnect"):
+            expected = [("down", 1280), ("up", 1280)]
         assert clicks == expected + [("down", 0), ("up", 0)], clicks
         assert pipe.chunks >= 2 and not await page.evaluate("window.streamUpload")
         if scenario == "slow-control":
@@ -374,7 +481,8 @@ async def viewer(browser, pipe, profile, device, scenario):
         assert await page.evaluate("active === null")
         if forced:
             assert await page.evaluate("window.peerCount === 0")
-            assert pipe.messages == ["H", "L", "O"], pipe.messages
+            sessions = 4 if scenario == "reconnect" else 1
+            assert pipe.messages == ["H", "L", "O"] * sessions, pipe.messages
         assert not errors and not pipe.errors, (errors, pipe.errors)
         print("PASS", scenario, "public relay, mobile displays, tap, IME, disconnect")
     except Exception:
@@ -391,15 +499,11 @@ async def main(scenario):
 
     def fake_factory(*args, **kwargs):
         screen = RelayScreen(*args, **kwargs)
-        screen.grabber = DualDisplay()
+        screen.grabber = large_desktop() if scenario == "large-first" else DualDisplay()
         return screen
 
     async with (
-        LoopbackPipe(
-            profile,
-            buffered=scenario == "buffered",
-            slow_control=scenario == "slow-control",
-        ) as pipe,
+        LoopbackPipe(profile, scenario) as pipe,
         async_playwright() as pw,
     ):
         browser = await pw.chromium.launch(
@@ -428,7 +532,7 @@ async def main(scenario):
             runner = asyncio.create_task(host.serve(device, profile, Settings()))
             try:
                 await viewer(browser, pipe, profile, device, scenario)
-                if scenario in ("relay-only", "slow-control", "aborted"):
+                if scenario in FORCED:
                     peer_factory.assert_not_called()
             finally:
                 runner.cancel()
@@ -446,6 +550,8 @@ if __name__ == "__main__":
         "relay-only",
         "slow-control",
         "aborted",
+        "large-first",
+        "reconnect",
     ):
         flags.add_argument(
             "--" + option, dest="scenario", action="store_const", const=option
