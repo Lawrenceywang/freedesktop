@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#10151e">
 <meta name="referrer" content="no-referrer">
-<title>freedesktop 0.2.6 · 远程桌面</title>
+<title>freedesktop 0.2.7 · 远程桌面</title>
 <style>/* CSS */</style>
 </head>
 <body>
@@ -20,12 +20,19 @@
 <main id="gate">
   <div class="brand"><svg><use href="#monitor"/></svg>freedesktop</div>
   <form id="join">
-    <h1>连接 Linux 桌面 <small>0.2.6</small></h1>
+    <h1>连接 Linux 桌面 <small>0.2.7</small></h1>
     <p id="status" role="status" aria-live="polite"></p>
-    <label for="username">用户名</label>
+    <div class="loginRow">
+      <label for="username">用户名</label>
+      <label id="rememberLabel"><input type="checkbox" id="remember" autocomplete="off">记住账号和密码</label>
+    </div>
     <input id="username" required autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="32" enterkeyhint="next" placeholder="Linux 端的 ID">
-    <label for="password">密码</label>
+    <div class="loginRow">
+      <label for="password">密码</label>
+      <button type="button" id="forget" hidden>清除已保存的登录</button>
+    </div>
     <input id="password" type="password" required autocomplete="current-password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" enterkeyhint="go" placeholder="6 位数字密码">
+    <p id="saveHint" role="status"></p>
     <button id="go" class="primary">连接桌面 <svg><use href="#arrow"/></svg></button>
     <button type="button" id="cancel" hidden>取消连接</button>
     <p id="relayInfo">优先直连。主机允许时，直连失败会自动通过 ppng.io 加密中继。</p>

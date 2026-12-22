@@ -82,6 +82,11 @@ async function connect(s, username, password) {
   const [id, level] = await Promise.all([authenticate(s, username, password), relayOnly ? null : decoderLevel()])
   const { hosted, room, hostKey } = id
   if (signal.aborted) return
+  // Authentication can succeed even when the subsequent ICE checks fail.
+  if (s.remember) {
+    await remembered.save(username, password)
+    if (signal.aborted) return
+  }
   s.expectedHost = hostKey
   // An authenticated login must leave time for ICE gathering and the answer.
   // The overall recovery limit remains active across reconnect attempts.

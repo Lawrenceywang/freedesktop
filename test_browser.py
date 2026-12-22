@@ -281,7 +281,8 @@ async def viewer(browser, url, mobile, device, profile):
     """)
     try:
         await page.goto(url)
-        assert await page.locator("#join input").count() == 2
+        assert await page.locator("#join input:not([type=checkbox])").count() == 2
+        await expect(page.locator("#remember")).not_to_be_checked()
         if mobile and os.getenv("FD_MOBILE_SCREENSHOT"):
             await page.screenshot(path=os.environ["FD_MOBILE_SCREENSHOT"])
         await page.fill("#username", profile.username.lower())

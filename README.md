@@ -1,14 +1,22 @@
-# freedesktop · 0.2.6
+# freedesktop · 网页 0.2.7
 
-[打开手机和 Windows 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.6) · [下载 Ubuntu 快连包](https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz)
+[打开手机和 Windows 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.7) · [下载 Ubuntu 快连包](https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz)
 
 Windows 和手机用浏览器控制已登录的 Linux Xorg 桌面。Linux 窗口显示本机 ID 和 6 位数字密码，网页上的**用户名就是本机 ID**。ID 和密码在重启后保留。一个 Linux 窗口同时接受一台控制端。
 
+## 在个人设备上记住登录
+
+在输入六位密码前勾选「记住账号和密码」。Linux 确认密码正确后，浏览器会记住最近一次选择保存的账号。即使随后直连失败，也能点击「连接桌面」重试。下次在同一浏览器打开该网站会显示用户名和「已记住密码」，点击连接才会使用保存的密码。换用户名需重新输入密码。Linux 改密码后，在密码框输入新密码，验证成功会更新保存的记录。
+
+点击「清除已保存的登录」或取消勾选即可删除网页保存的记录。浏览器自带密码管理器中的记录需在浏览器里单独管理。无痕浏览、禁止网站存储或清理网站数据时，登录记录可能无法保留。
+
+账号和密码经 Web Crypto 加密后保存在当前网站的 IndexedDB 中。浏览器也保存解密所需的密钥。使用同一浏览器配置的人和同源脚本可能使用这份登录，请勿在公用设备上勾选。
+
 ## 手机跨网络连接
 
-通常请打开[优先直连入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.6)。只有直连经常失败时才用[仅中继入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.6&relay=1)。后者的网址带有 `relay=1`，即使两端能直连也会跳过探测。点“改为优先直连”即可切回。手机无需填写 TURN 地址或设置端口转发。
+通常请打开[优先直连入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.7)。只有直连经常失败时才用[仅中继入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.7&relay=1)。后者的网址带有 `relay=1`，即使两端能直连也会跳过探测。点“改为优先直连”即可切回。手机无需填写 TURN 地址或设置端口转发。
 
-**手机网页和 Linux 快连都更新到 0.2.6 后才能启用两轮直连**。升级主机后请关闭旧窗口并重新打开。登录后点桌面顶部的往返时间或波形按钮，查看实际选中的直连、TURN 或加密中继线路。浏览器提供地址族信息时，直连会标注 IPv4 或 IPv6。
+**网页 0.2.7 搭配 Linux 快连 0.2.6**。已在运行的 0.2.6 主机无需重启。登录后点桌面顶部的往返时间或波形按钮，查看实际选中的直连、TURN 或加密中继线路。浏览器提供地址族信息时，直连会标注 IPv4 或 IPv6。
 
 公共网页首次直连失败时，两端会重新收集地址并再尝试一次，手机无需重新输入密码。第二轮使用新的 WebRTC 连接，调换 STUN 节点顺序，并给网络探测留出更长时间。未启用 H.264 或没有 WebRTC 候选时可直接走加密中继。专用站点继续使用站点配置的 ICE 服务。
 
@@ -40,9 +48,9 @@ python3 ~/.local/share/freedesktop-quick/freedesktop-quick.pyz --direct
 | 使用方式 | 网页 | 网络条件 |
 | --- | --- | --- |
 | 专用公网服务，推荐 | 下方部署的 HTTPS 域名 | 两端主动向外建立连接。可通过 TURN 中继跨运营商、移动网络和部分受限网络 |
-| 公共信令 | [GitHub Pages 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.6)，也可在电脑本地打开下载的 `freedesktop.html` | WebRTC 优先，直连失败时通过 ppng.io 加密中继。手机不需流式上传或 WebCodecs |
+| 公共信令 | [GitHub Pages 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.7)，也可在电脑本地打开下载的 `freedesktop.html` | WebRTC 优先，直连失败时通过 ppng.io 加密中继。手机不需流式上传或 WebCodecs |
 
-没有配置专用服务时，Linux 窗口显示 GitHub Pages 地址。手机打开后应看到「连接 Linux 桌面 0.2.6」和用户名、密码两个输入框。如果仍看到旧版配对文件入口，请使用上方带版本号的链接。配置了专用服务后，改用 Linux 窗口显示的专用域名，公共网页无法连接专用服务上的设备。
+没有配置专用服务时，Linux 窗口显示 GitHub Pages 地址。手机打开后应看到「连接 Linux 桌面 0.2.7」和用户名、密码两个输入框。如果仍看到旧版配对文件入口，请使用上方带版本号的链接。配置了专用服务后，改用 Linux 窗口显示的专用域名，公共网页无法连接专用服务上的设备。
 
 ## 部署公网服务
 
@@ -121,6 +129,7 @@ python3 -m unittest -v test_access test_quick test_direct test_viewer test_relay
 node test_ice.mjs
 python3 -m pip install playwright
 python3 test_browser.py
+python3 test_remember.py
 python3 test_relay_browser.py
 python3 test_relay_browser.py --direct-failed
 python3 test_relay_browser.py --retry-success

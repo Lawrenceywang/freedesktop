@@ -1,6 +1,7 @@
 const $ = id => document.getElementById(id)
 const video = $('screen')
 let active = null, tipTimer, pageSuspended = false
+const remembered = rememberLogin()
 
 function status(message, error = false) {
   if (!$('recovering').hidden) {
@@ -223,6 +224,7 @@ function finish(s, message, error = true) {
   $('gate').hidden = false
   $('cancel').hidden = true
   $('go').hidden = $('username').disabled = $('password').disabled = false
+  remembered.lock(false)
   status(message, error)
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
   if (error) $('status').scrollIntoView({ block: 'nearest' })
@@ -276,6 +278,7 @@ function start() {
   const password = $('password').value
   $('password').value = ''
   $('username').disabled = $('password').disabled = $('go').hidden = true
+  remembered.lock(true)
   $('cancel').hidden = false
   status('正在联系 Linux 主机…')
   beginLogin(username, password)
@@ -283,10 +286,16 @@ function start() {
 
 function beginLogin(username, password, previous, directRetry = false) {
   const s = active = { cancel: new AbortController() }
+  s.remember = !previous && !!password && $('remember').checked
   s.deadline = setTimeout(() => finish(s, '连接超时，请检查用户名、密码和主机状态。'), 38000)
-  const attempt = () => connect(s, username, password).catch(error => {
-    if (active === s && !s.cancel.signal.aborted) finish(s, connectionError(error, '连接主机'))
-  })
+  const attempt = async () => {
+    try {
+      if (!password) password = await remembered.passwordFor(username)
+      if (active === s) await connect(s, username, password)
+    } catch (error) {
+      if (active === s && !s.cancel.signal.aborted) finish(s, connectionError(error, '连接主机'))
+    }
+  }
   if (previous) {
     s.expectedHost = previous.expectedHost
     s.retryRelay = previous.relay
@@ -312,7 +321,7 @@ function beginLogin(username, password, previous, directRetry = false) {
 
 if (document.documentElement.dataset.signaling === 'public' && new URLSearchParams(location.search).get('relay') === '1') {
   const auto = document.createElement('a')
-  auto.href = '?v=0.2.6'
+  auto.href = '?v=0.2.7'
   auto.textContent = '改为优先直连'
   $('relayInfo').replaceChildren('仅用中继，已跳过直连 · ', auto)
 }
@@ -379,7 +388,7 @@ $('full').onclick = async () => {
   } catch { note('此浏览器不支持页面全屏，请横屏使用') }
 }
 // A page kept in the back/forward cache may resume its in-memory session.
-// A genuine exit drops the ticket. Never persist login or recovery secrets.
+// A genuine exit drops the ticket, even when the user chose to remember the PIN.
 window.addEventListener('pagehide', event => {
   if (event.persisted && active?.resume && !active.leaving) {
     pageSuspended = true

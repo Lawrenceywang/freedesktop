@@ -23,6 +23,7 @@ HOST = (
 )
 WEB = (
     "signal.js",
+    "remember.js",
     "relay.js",
     "ice.js",
     "peer.js",
