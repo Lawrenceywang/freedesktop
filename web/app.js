@@ -306,7 +306,7 @@ function beginLogin(username, password, previous) {
 
 if (document.documentElement.dataset.signaling === 'public' && new URLSearchParams(location.search).get('relay') === '1') {
   const auto = document.createElement('a')
-  auto.href = '?v=0.2.4'
+  auto.href = '?v=0.2.5'
   auto.textContent = '改为优先直连'
   $('relayInfo').replaceChildren('仅用中继，已跳过直连 · ', auto)
 }

@@ -43,6 +43,20 @@ function offerWithLevel(sdp, level) {
   })
 }
 
+function directFailure(offer, answer, iceState) {
+  if (iceState === 'connected' || iceState === 'completed') {
+    return '两端网络已连通，但 WebRTC 控制通道未能打开。'
+  }
+  // Report the actual offer and answer. A STUN result is not proof
+  // that an address can receive traffic from the other device.
+  const missing = []
+  if (!/ typ srflx\b/.test(offer)) missing.push('浏览器')
+  if (!/ typ srflx\b/.test(answer)) missing.push('Linux')
+  return missing.length
+    ? '直连未建立。' + missing.join('、') + '未提供 STUN 映射地址。'
+    : '两端都获得了 STUN 映射地址，但直连检查未通过。'
+}
+
 async function authenticate(s, username, password) {
   // Only retry transport errors, with a fresh challenge. A bad PIN or a
   // rejected ticket must surface immediately, without consuming more attempts.
@@ -93,6 +107,10 @@ async function connect(s, username, password) {
   function fallback() {
     if (signal.aborted || s.relay) return
     if (s.opened) return reconnect(s, 'WebRTC 已中断，请重新连接。')
+    if (!hosted && pc && answer && !s.relayReason) {
+      s.relayReason = directFailure(offer, answer, pc.iceConnectionState)
+    }
+    if (!hosted && !secret) return reconnect(s, '主机处于仅直连模式。' + (s.relayReason || failure))
     if (!secret) return reconnect(s, failure)
     s.relay = true
     s.relayReason ||= '未能建立 WebRTC 直连。'
@@ -149,6 +167,13 @@ async function connect(s, username, password) {
     await pc.setLocalDescription(await pc.createOffer())
     await gather(pc, signal, servers.length > 1 ? 5500 : 3500)
     if (signal.aborted) return
+    // This protocol sends one offer. A STUN response that arrives after
+    // exchange() would never reach the host.
+    if (!hosted && pc.iceGatheringState !== 'complete' && !/ typ srflx\b/.test(pc.localDescription.sdp)) {
+      status('正在等待浏览器获取网络映射地址…')
+      await gather(pc, signal, 3000)
+      if (signal.aborted) return
+    }
     const sdp = pc.localDescription.sdp
     if (!sdp.includes('a=candidate:')) {
       s.relayReason = '浏览器未找到 WebRTC 网络地址。'
@@ -175,24 +200,16 @@ async function connect(s, username, password) {
     throw error
   }
   if (signal.aborted) return
-  if (result?.error === 'direct-only') throw Error('Linux 已限制为仅直连，当前浏览器无法建立 WebRTC。')
+  if (result?.error === 'direct-only') {
+    if (relayOnly) throw Error('主机处于仅直连模式。请点下方的“改为优先直连”再登录。')
+    throw Error('主机处于仅直连模式。' + s.relayReason)
+  }
   if (!hosted && result?.relay) secret = binary(result.relay)
   const answer = typeof result === 'string' ? result : result.sdp
   if (!answer) return fallback()
-  if (secret) {
-    // Report only what ICE gathered. Missing STUN candidates alone cannot
-    // tell us which router or carrier prevented a direct connection.
-    const missing = []
-    if (!/ typ srflx\b/.test(offer)) missing.push('浏览器')
-    if (!/ typ srflx\b/.test(answer)) missing.push('Linux')
-    s.relayReason = missing.length
-      ? '直连未建立。' + missing.join('、') + '未提供 STUN 映射地址。'
-      : '两端都获得了 STUN 映射地址，但未能建立直连。'
-  }
   const relay = / typ relay /.test(offer + answer)
-  failure = relay ? 'WebRTC 连接失败，请检查 TURN 端口和网络。' :
-    hosted ? '直连失败，专用站点未返回可用的 TURN 地址。' :
-    '直连失败，主机未提供中继。请更新 Linux 快连并确认未使用 --direct。'
+  if (hosted) failure = relay ? 'WebRTC 连接失败，请检查 TURN 端口和网络。' :
+    '直连失败，专用站点未返回可用的 TURN 地址。'
   status(relay ? '正在选择 WebRTC 线路…' : '正在建立 WebRTC 直连…')
   clearTimeout(s.deadline)
   s.deadline = setTimeout(fallback, secret ? 6500 : 16000)
@@ -205,7 +222,7 @@ async function connect(s, username, password) {
   s.channel.onclose = () => s.opened ? reconnect(s, '对端已断开。') : fallback()
   try { await pc.setRemoteDescription({ type: 'answer', sdp: answer }) }
   catch (error) {
-    if (!secret) throw error
+    if (hosted) throw error
     s.relayReason = '浏览器未能应用 Linux 的 WebRTC 应答。'
     fallback()
   }

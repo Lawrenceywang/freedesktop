@@ -1,6 +1,7 @@
 """Loopback-only mobile test of the public signaling and encrypted relay paths.
 
-The default case drops the WebRTC answer. Pass --no-ice or --no-h264 to
+The default case drops the WebRTC answer. Use --direct-failed to repeat it
+with a direct-only host and check the login error. Pass --no-ice or --no-h264 to
 simulate missing capabilities, --buffered to hold small downstream updates
 for 16 KiB, --relay-only to test an explicit ?relay=1 connection,
 --slow-control to delay hello and suppress the first control POST receipt,
@@ -380,6 +381,24 @@ async def viewer(browser, pipe, profile, device, scenario):
                     c => c.mimeType.toLowerCase() === 'video/h264')""")
         await page.fill("#username", profile.username)
         await page.fill("#password", profile.password)
+        if scenario == "direct-failed":
+            status = page.locator("#status")
+            await expect(status).to_contain_text("未提供 STUN 映射地址", timeout=25000)
+            await expect(status).to_contain_text("仅直连")
+            await expect(page.locator("#gate")).to_be_visible()
+            assert "请更新" not in await page.inner_text("body")
+            assert await page.evaluate(
+                "window.answerDropped === true && active === null"
+            )
+            assert pipe.messages == ["H", "L", "O"] and pipe.streams == 0
+            device.apply.assert_not_called()
+            for field in ("#username", "#password"):
+                await expect(page.locator(field)).to_be_editable()
+            await expect(page.locator("#go")).to_be_visible()
+            await expect(page.locator("#go")).to_be_enabled()
+            assert not errors and not pipe.errors, (errors, pipe.errors)
+            print("PASS direct-only failure, STUN diagnostic, ready to log in again")
+            return
         if scenario == "aborted":
             await expect(page.locator("#status")).to_contain_text("中继握手超时")
             assert await page.evaluate("active === null")
@@ -529,7 +548,8 @@ async def main(scenario):
             patch("aioice.ice.get_host_addresses", return_value=["127.0.0.1"]),
             patch("urllib.request.getproxies", return_value={}),
         ):
-            runner = asyncio.create_task(host.serve(device, profile, Settings()))
+            settings = Settings(direct=scenario == "direct-failed")
+            runner = asyncio.create_task(host.serve(device, profile, settings))
             try:
                 await viewer(browser, pipe, profile, device, scenario)
                 if scenario in FORCED:
@@ -544,6 +564,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     flags = parser.add_mutually_exclusive_group()
     for option in (
+        "direct-failed",
         "no-ice",
         "no-h264",
         "buffered",

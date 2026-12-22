@@ -1,14 +1,16 @@
-# freedesktop · 0.2.4
+# freedesktop · 网页 0.2.5
 
-[打开手机和 Windows 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.4) · [下载 Ubuntu 快连包](https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz)
+[打开手机和 Windows 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.5) · [下载 Ubuntu 快连包](https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz)
 
 Windows 和手机用浏览器控制已登录的 Linux Xorg 桌面。Linux 窗口显示本机 ID 和 6 位数字密码，网页上的**用户名就是本机 ID**。ID 和密码在重启后保留。一个 Linux 窗口同时接受一台控制端。
 
 ## 手机跨网络连接
 
-通常请打开[优先直连入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.4)。只有直连经常失败时才用[仅中继入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.4&relay=1)。后者的网址带有 `relay=1`，即使两端能直连也会跳过探测。点“改为优先直连”即可切回。手机无需填写 TURN 地址或设置端口转发。
+通常请打开[优先直连入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.5)。只有直连经常失败时才用[仅中继入口](https://lawrenceywang.github.io/freedesktop/?v=0.2.5&relay=1)。后者的网址带有 `relay=1`，即使两端能直连也会跳过探测。点“改为优先直连”即可切回。手机无需填写 TURN 地址或设置端口转发。
 
-**本次升级请同时更新 Linux 快连和网页到 0.2.4**。关闭旧的 Linux 窗口再打开一次，手机用上面的优先直连入口。点击桌面顶部的往返时间，在连接详情中查看线路和转入中继的原因。
+**网页 0.2.5 配合 Linux 快连 0.2.4 使用**。已运行 0.2.4 的主机无需重启。点击桌面顶部的往返时间或手机上的「中继」按钮，在连接详情中查看线路和转入中继的原因。
+
+使用 `--direct` 时只尝试直连。如果失败，登录页会显示哪一端未提供 STUN 映射地址、两端有映射但直连检查未通过，或网络已连通但控制通道未打开。没有 STUN 映射仍可能通过局域网或 IPv6 直连。切换手机数据卡或 Wi-Fi 后，重新登录即可重新探测。
 
 使用公共网页时先尝试 WebRTC 直连。如果连接未能建立，或浏览器没有可用的 ICE 地址或 H.264 解码器，双方会切换到 [Piping Server](https://github.com/nwtgck/piping-server) 的 ppng.io 公共实例。页面显示「加密中继」。中继需要双方都能访问 ppng.io，依赖该公共服务的可用性，可能有数百毫秒甚至更长延迟。使用 `--direct` 可以拒绝中继。专用站点保留自己的 TURN 配置，不能自动转到公共服务。
 
@@ -30,9 +32,9 @@ Windows 和手机用浏览器控制已登录的 Linux Xorg 桌面。Linux 窗口
 | 使用方式 | 网页 | 网络条件 |
 | --- | --- | --- |
 | 专用公网服务，推荐 | 下方部署的 HTTPS 域名 | 两端主动向外建立连接。可通过 TURN 中继跨运营商、移动网络和部分受限网络 |
-| 公共信令 | [GitHub Pages 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.4)，也可在电脑本地打开下载的 `freedesktop.html` | WebRTC 优先，直连失败时通过 ppng.io 加密中继。手机不需流式上传或 WebCodecs |
+| 公共信令 | [GitHub Pages 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.5)，也可在电脑本地打开下载的 `freedesktop.html` | WebRTC 优先，直连失败时通过 ppng.io 加密中继。手机不需流式上传或 WebCodecs |
 
-没有配置专用服务时，Linux 窗口显示 GitHub Pages 地址。手机打开后应看到「连接 Linux 桌面 0.2.4」和用户名、密码两个输入框。如果仍看到旧版配对文件入口，请使用上方带版本号的链接。配置了专用服务后，改用 Linux 窗口显示的专用域名，公共网页无法连接专用服务上的设备。
+没有配置专用服务时，Linux 窗口显示 GitHub Pages 地址。手机打开后应看到「连接 Linux 桌面 0.2.5」和用户名、密码两个输入框。如果仍看到旧版配对文件入口，请使用上方带版本号的链接。配置了专用服务后，改用 Linux 窗口显示的专用域名，公共网页无法连接专用服务上的设备。
 
 ## 部署公网服务
 
@@ -108,6 +110,7 @@ python3 -m unittest -v test_access test_quick test_direct test_viewer test_relay
 python3 -m pip install playwright
 python3 test_browser.py
 python3 test_relay_browser.py
+python3 test_relay_browser.py --direct-failed
 python3 test_relay_browser.py --no-ice
 python3 test_relay_browser.py --no-h264
 python3 test_relay_browser.py --buffered
