@@ -1,425 +1,95 @@
-"""freedesktop 0.1.3 preview • Ubuntu Xorg host, no service or auto-start."""
-import sys
-from pathlib import Path
-BASE = Path(__file__).resolve().parent
-PAIR_ARCHIVE = BASE if BASE.suffix == ".pyz" else None
-if BASE.suffix == ".pyz":
-    BASE = BASE.parent
-    if __name__ == "__main__":
-        sys.path.insert(0, str(BASE/"lib"))
-else:
-    sys.path[:0] = [str(BASE), str(BASE/"lib")]
+"""Entry point for the Linux desktop application."""
 
+import argparse
 import asyncio
-import json
-import re
-import hashlib
-import queue
-import struct
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-import base64
-import os
-import threading
-import time
-import urllib.request
-import socket
-from aiortc import (RTCPeerConnection, RTCConfiguration, RTCBundlePolicy,
-                    RTCIceServer, RTCSessionDescription, RTCRtpSender)
-from controls import XInput, Session
-from pairing import STUN, RETRY_STUN, seal, unseal, topic, validate
-from screen import Screen
+from pathlib import Path
+import sys
+from urllib.error import HTTPError, URLError
+
+from cryptography.exceptions import InvalidTag
+
+from desktop.access import Login
+from desktop.envelope import seal
+from desktop.signaling import Settings, Signaling
 
 
-def new_peer(online=True, *, stun=STUN):
-    servers = [RTCIceServer(urls=stun)] if online else []
-    return RTCPeerConnection(RTCConfiguration(iceServers=servers,
-                             bundlePolicy=RTCBundlePolicy.MAX_BUNDLE))
-
-
-async def answer(pc, sdp, screen, session, ended, *, allow_turn=False):
-    validate(sdp, allow_turn=allow_turn)
-    # An mDNS-only offer often cannot resolve across routed networks. Let
-    # ICE learn the authenticated browser endpoint via inbound checks.
-    lines = [line for line in sdp.splitlines() if line.startswith("a=candidate:")]
-    if lines and all(".local " in line for line in lines):
-        sdp = sdp.replace("a=end-of-candidates\r\n", "")
-    via_turn = bool(re.search(r"\btyp\s+relay\b", sdp, re.I))
-    @pc.on("connectionstatechange")
-    def state():
-        if pc.connectionState in ("failed", "closed", "disconnected"):
-            ended.set()
-
-    @pc.on("datachannel")
-    def on_channel(channel):
-        if ended.is_set() or channel.label != "controls":
-            channel.close()
-            return
-        session.connected = True
-        print("WebRTC（可用 TURN）" if via_turn else "已直连", "· 桌面共享中 · Ctrl+C 停止", flush=True)
-        session.last = time.monotonic()
-        @channel.on("close")
-        def closed():
-            ended.set()
-        @channel.on("message")
-        def receive(msg):
-            if not ended.is_set():
-                response = session.consume(msg)
-                if response and channel.readyState == "open":
-                    channel.send(response)
-
-    sender = pc.addTrack(screen)
-    transceiver = next(t for t in pc.getTransceivers() if t.sender == sender)
-    transceiver.setCodecPreferences([c for c in RTCRtpSender.getCapabilities("video").codecs
-                                     if c.mimeType.lower() == "video/h264"])
-    await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type="offer"))
-    await pc.setLocalDescription(await pc.createAnswer())
-    reply = pc.localDescription.sdp
-    validate(reply)
-    return reply
-
-
-PIPE = "https://ppng.io/"
-
-def post(destination, data):
-    req = urllib.request.Request(PIPE + destination, data.encode("ascii"),
-        headers={"Content-Type": "text/plain", "Cache-Control": "no-store"})
-    with urllib.request.urlopen(req, timeout=18) as response:
-        status = response.read(4096)
-        if b"Sent successfully" not in status:
-            raise RuntimeError("answer not delivered")
-
-
-def take(destination):
-    req = urllib.request.Request(PIPE + destination, headers={"Cache-Control":"no-store"})
-    with urllib.request.urlopen(req, timeout=65) as stream:
-        return stream.read(4001).decode("ascii")
-
-
-def subscribe(destination, loop, receive):
-    # A single, short encrypted offer per GET. Never send a desktop frame here.
-    while not loop.is_closed():
-        try:
-            msg = take(destination)
-            if not loop.is_closed():
-                loop.call_soon_threadsafe(receive, msg)
-        except (socket.timeout, TimeoutError):
-            continue
-        except Exception as err:
-            print("配对通道重连中 · ppng.io", type(err).__name__,
-                  getattr(err, "code", ""), flush=True)
-            time.sleep(4)
-
-
-# Streaming fallback. Each attempt receives two independent, single-use
-# keys over the authenticated pairing channel. No long-term key in a URL.
-def stream_path(k):
-    return PIPE + "fdr-" + hashlib.sha256(k).hexdigest()
-
-
-def frame(cipher, seq, payload, label):
-    encrypted = cipher.encrypt(seq.to_bytes(12,"big"), payload, label)
-    return struct.pack(">I",len(encrypted)) + encrypted
-
-
-def read_frame(stream, cipher, seq, label, limit=1024):
-    header = stream.read(4)
-    if len(header) != 4:
-        raise EOFError()
-    length, = struct.unpack(">I",header)
-    if not 16 <= length <= limit:
-        raise ValueError("invalid frame length")
-    encrypted = stream.read(length)
-    if len(encrypted) != length:
-        raise EOFError()
-    return cipher.decrypt(seq.to_bytes(12,"big"), encrypted, label)
-
-
-async def run_relay(device, keys, source=None):
-    loop = asyncio.get_running_loop()
-    stop = threading.Event()
-    outgoing = queue.Queue(maxsize=2)
-    incoming = asyncio.Queue(maxsize=256)
-    wake = asyncio.Event()
-    capture = wake_task = None
-    screen = source or Screen()
-    screen.mode = 0
-    session = Session(device, screen)
-    ck, vk = keys[:32], keys[32:]
-    video = AESGCM(vk)
-
-    def deliver(msg):
-        if not stop.is_set():
-            if incoming.full():
-                stop.set()
-            else:
-                incoming.put_nowait(msg)
-                wake.set()
-
-    def read_controls():
-        cipher = AESGCM(ck)
-        try:
-            for attempt in range(3):
-                if stop.is_set():
-                    return
-                try:
-                    response = urllib.request.urlopen(stream_path(ck),timeout=18)
-                    break
-                except OSError:
-                    if attempt == 2:
-                        raise
-                    stop.wait(0.6)
-            with response:
-                seq = 0
-                while not stop.is_set():
-                    data = read_frame(response,cipher,seq,b"controls")
-                    seq += 1
-                    loop.call_soon_threadsafe(deliver,data.decode("utf-8"))
-        except Exception as e:
-            if not stop.is_set():
-                print("中继控制通道关闭",type(e).__name__,flush=True)
-        finally:
-            stop.set()
-
-    def chunks():
-        while not stop.is_set():
+async def serve(device, profile, settings, status=print):
+    login = Login(profile)
+    signal = Signaling(settings, profile)
+    try:
+        while True:
             try:
-                yield outgoing.get(timeout=.3)
-            except queue.Empty:
-                continue
-
-    def write_video():
-        req = urllib.request.Request(stream_path(vk),data=chunks(),method="POST",
-            headers={"Content-Type":"application/octet-stream","Cache-Control":"no-store"})
-        try:
-            with urllib.request.urlopen(req,timeout=20) as response:
-                response.read(4096)
-        except Exception as e:
-            if not stop.is_set():
-                print("中继画面通道关闭",type(e).__name__,flush=True)
-        finally:
-            stop.set()
-
-    try:
-        threading.Thread(target=read_controls,daemon=True).start()
-        first = await asyncio.wait_for(incoming.get(),18)
-        if first != '["hello",2]':
-            raise ValueError("invalid relay handshake")
-        print("加密中继已连接 · 正在共享桌面 · Ctrl+C 停止",flush=True)
-        threading.Thread(target=write_video,daemon=True).start()
-        seq, ack, ping = 0, -1, 0
-        outstanding = {}
-        limit = 6
-        last_ack = last_ping = time.monotonic()
-        while not stop.is_set():
-            while not incoming.empty():
-                msg = incoming.get_nowait()
-                data = json.loads(msg)
-                if not isinstance(data,list) or not data:
+                status("等待连接")
+                offer = await asyncio.to_thread(signal.wait)
+                if not offer:
                     continue
-                if data[0]=="bye":
-                    return
-                if data[0]=="ack":
-                    if type(data[1]) is int and ack < data[1] < seq:
-                        ack = data[1]
-                        last_ack = time.monotonic()
-                        # Bound both queued bytes and the number of frames in flight.
-                        rtt = last_ack - outstanding[ack][0]
-                        limit = min(16,max(4,int(20*rtt)+1))
-                        outstanding = {i:item for i,item in outstanding.items() if i>ack}
+                sid, response, accepted = login.handle(offer.wire, offer.ice)
+                if not accepted:
+                    await asyncio.to_thread(signal.answer, offer, sid, response)
+                    if response == "B":
+                        status("尝试过于频繁，已暂停登录")
+                        await asyncio.sleep(1)
                     continue
-                if data[0]=="ping":
-                    ping = int(data[1])
-                    last_ping = time.monotonic()
-                    continue
-                # Require proof the viewer can receive and decode authenticated video.
-                if ack >= 0:
-                    session.consume(msg)
-            if time.monotonic()-min(last_ping,last_ack) > (14 if ack<0 else 8):
-                print("中继心跳超时，已停止共享",flush=True)
-                break
-            if outgoing.full() or seq-ack > limit or sum(n for _,n in outstanding.values())>240000:
-                await asyncio.sleep(.012)
-                continue
-            # Handle controls as soon as they arrive while the next
-            # screenshot is being captured. Never queue a second capture.
-            if capture is None:
-                capture = asyncio.create_task(screen.recv())
-            if not capture.done():
-                wake.clear()
-                wake_task = asyncio.create_task(wake.wait())
-                await asyncio.wait({capture, wake_task}, timeout=.2,
-                                   return_when=asyncio.FIRST_COMPLETED)
-                wake_task.cancel()
-                continue
-            packet = capture.result()
-            capture = None
-            if stop.is_set():
-                break
-            meta = json.dumps([ping,screen.name,screen.cost,packet.is_keyframe]).encode()
-            payload = struct.pack(">H",len(meta))+meta+bytes(packet)
-            outgoing.put_nowait(frame(video,seq,payload,b"video"))
-            outstanding[seq] = (time.monotonic(),len(payload))
-            seq += 1
-            ping = 0
-    finally:
-        stop.set()
-        for task in (capture, wake_task):
-            if task:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-        session.stop()
-        screen.stop()
+                # No video stack is needed to launch GTK or wait for a login.
+                from desktop.peer import share
 
+                key, sdp = accepted
 
-# Only a fresh, authenticated follow-up for the outstanding session may
-# introduce a configured browser TURN candidate. No TURN password is sent.
-RETRY = "a=x-fd-retry:1\r\n"
-FALLBACK = "a=x-fd-fallback:2\r\n"
+                async def respond(answer):
+                    wire = "S" + seal(key, "answer", sid, answer)
+                    await asyncio.to_thread(signal.answer, offer, sid, wire)
 
+                def connected():
+                    status("已连接 · 对方可控制桌面")
+                    return login.issue_ticket()
 
-async def serve(device, key, allow_relay=False):
-    seen = {}
-    inbox = asyncio.Queue(maxsize=1)
-    followup = asyncio.Queue(maxsize=1)
-    busy = False
-    expected = None
-
-    def receive(msg):
-        try:
-            sid, sdp = unseal(key, "offer", msg, allow_turn=bool(expected and allow_relay))
-            target = inbox
-            if busy:
-                if not expected or not sdp.endswith(expected):
-                    return
-                sdp = sdp.removesuffix(expected)
-                target = followup
-            elif "a=x-fd-repeat:" in sdp:
-                return
-        except Exception:
-            return
-        now = time.monotonic()
-        for old in list(seen):
-            if now - seen[old] > 200:
-                del seen[old]
-        if sid not in seen and not target.full():
-            seen[sid] = now
-            target.put_nowait((sid, sdp))
-
-    threading.Thread(target=subscribe, daemon=True,
-                     args=(topic(key)+"h", asyncio.get_running_loop(), receive)).start()
-    while True:
-        sid, sdp = await inbox.get()
-        busy = True
-        requested = sdp.endswith(FALLBACK)
-        sdp = sdp.removesuffix(FALLBACK)
-        retry = sdp.endswith(RETRY)
-        sdp = sdp.removesuffix(RETRY)
-        keys = os.urandom(64) if requested and allow_relay else None
-        try:
-            for n in range(2 if retry else 1):
-                if retry and n == 0:
-                    expected = "a=x-fd-repeat:" + sid + "\r\n"
-                else:
-                    expected = None
-                can_turn = n == 1 and keys is not None
-                pc = new_peer(stun=RETRY_STUN if n else STUN)
-                screen, ended = Screen(), asyncio.Event()
-                session = Session(device, screen)
-                session.connected = False
+                status("正在建立连接")
                 try:
-                    print("换用新端口重试…" if n else "收到已验证的请求，尝试直连…", flush=True)
-                    reply = await asyncio.wait_for(
-                        answer(pc, sdp, screen, session, ended, allow_turn=can_turn), 18)
-                    print("本机 ICE 候选 · 公网映射", reply.count(" typ srflx"),
-                          "· 本地", reply.count(" typ host"), flush=True)
-                    if expected:
-                        reply += RETRY
-                    if keys:
-                        reply += "a=x-fd-session:"+base64.b64encode(keys).decode()+"\r\n"
-                    await asyncio.to_thread(post, "fd-reply-"+sid, seal(key, "answer", sid, reply))
-                    start = session.last = time.monotonic()
-                    while True:
-                        if session.connected:
-                            expected = None
-                            if ended.is_set() or screen.readyState == "ended":
-                                break
-                            if time.monotonic() - session.last > 14:
-                                print("心跳超时，已停止共享", flush=True)
-                                break
-                        elif expected:
-                            # Wait even if this ICE agent failed early. The viewer
-                            # must explicitly request the second pair of sockets.
-                            if not followup.empty() or time.monotonic() - start > 23:
-                                break
-                        elif ended.is_set() or time.monotonic() - start > (7 if keys else 21):
-                            break
-                        await asyncio.sleep(.1)
+                    await share(
+                        device,
+                        sdp,
+                        offer.ice,
+                        respond,
+                        direct=settings.direct,
+                        connected=connected,
+                        revoke=login.revoke,
+                    )
                 finally:
-                    ended.set()
-                    session.stop()
-                    await pc.close()
-                    screen.stop()
-                if session.connected:
-                    break
-                if expected and not followup.empty():
-                    sid, sdp = followup.get_nowait()
-                    continue
-                expected = None
-                if keys:
-                    print("WebRTC 未建立 · 等待应急中继", flush=True)
-                    await run_relay(device, keys)
-                break
-        except Exception as err:
-            print("会话未建立或通道已关闭", type(err).__name__, flush=True)
-        finally:
-            expected = None
-            if not followup.empty():
-                followup.get_nowait()
-            busy = False
-            print("会话已结束 · 等待重新连接", flush=True)
-
-
-def private_pair_key():
-    if PAIR_ARCHIVE is None:
-        return None
-    import zipfile
-    with zipfile.ZipFile(PAIR_ARCHIVE) as archive:
-        if "device.key" not in archive.namelist():
-            return None
-        key = archive.read("device.key")
-    if len(key) != 32:
-        raise ValueError("配对文件已损坏")
-    return key
-
-
-def run_host(paired, allow_relay=True):
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
-        sys.exit("请在可见的桌面终端中启动。")
-    if not os.getenv("DISPLAY") or os.getenv("XDG_SESSION_TYPE", "x11") != "x11":
-        sys.exit("请登录 Ubuntu on Xorg 后在桌面终端启动。此版不支持 Wayland。")
-    print("freedesktop 0.1.3 快连  ·  允许查看并控制当前桌面  ·  Ctrl+C 停止")
-    print("通过 ppng.io 交换加密信令，使用 Cloudflare 和 Google STUN。")
-    print("优先直连，失败时允许加密中继。" if allow_relay else "仅直连。")
-    device = XInput()
-    key = paired or os.urandom(32)
-    if paired:
-        print("正在等待 Windows 连接 · 请在专属网页输入 6 位密码", flush=True)
-    else:
-        print("仅在自己的 Windows 端输入连接码，勿截图或发给他人。")
-        print("FD1-"+base64.urlsafe_b64encode(key).decode().rstrip("="))
-        print("等待网页连接，保持本窗口打开。按 Ctrl+C 撤销连接码并停止。", flush=True)
-    try:
-        asyncio.run(serve(device, key, allow_relay))
-    except KeyboardInterrupt:
-        print("共享已关闭。")
+                    login.disconnected()
+            except HTTPError as exc:
+                if exc.code == 403 and settings.site:
+                    raise ValueError("服务器拒绝注册，请检查服务配置") from exc
+                if exc.code == 409:
+                    status("ID 已被占用，正在重试")
+                else:
+                    status(f"服务返回 HTTP {exc.code}，正在重试")
+                await asyncio.sleep(3)
+            except (URLError, OSError):
+                status("网络连接中断，正在重试")
+                await asyncio.sleep(2)
+            except (InvalidTag, ValueError, KeyError, TypeError):
+                status("请求无效，等待重新连接")
+                await asyncio.sleep(0.5)
     finally:
-        device.release()
-        device.d.close()
+        signal.close()
+
+
+def run_host(settings):
+    from desktop.window import run
+
+    run(settings, serve)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Linux 远程桌面")
+    parser.add_argument("--config", type=Path, help="指定公网服务配置文件")
+    parser.add_argument("--direct", action="store_true", help="仅允许 WebRTC 直连")
+    args = parser.parse_args()
+    try:
+        run_host(Settings.load(args.config, args.direct))
+    except (OSError, ValueError, RuntimeError) as exc:
+        sys.exit(str(exc))
 
 
 if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description="共享当前 Xorg 桌面，关闭终端即停止")
-    parser.add_argument("--direct", action="store_true", help="禁止备用中继")
-    args = parser.parse_args()
-    run_host(private_pair_key(), allow_relay=not args.direct)
+    main()

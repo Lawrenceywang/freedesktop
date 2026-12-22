@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN" data-signaling="public">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#10151e">
+<meta name="referrer" content="no-referrer">
+<title>freedesktop 0.2.0 · 远程桌面</title>
+<style>/* CSS */</style>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M8 21h8m-4-4v4m1-12 6 2-3 1-1 3z"/></symbol>
+  <symbol id="keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1m4 0h.1m4 0h.1m4 0h.1M6 12h.1m4 0h.1m4 0h.1m4 0h.1M8 15h8"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+  <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+  <symbol id="power" viewBox="0 0 24 24"><path d="M12 2v9m-5-6a9 9 0 1 0 10 0"/></symbol>
+</svg>
+<main id="gate">
+  <div class="brand"><svg><use href="#monitor"/></svg>freedesktop</div>
+  <form id="join">
+    <h1>连接 Linux 桌面 <small>0.2.0</small></h1>
+    <label for="username">用户名</label>
+    <input id="username" required autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="32" enterkeyhint="next" placeholder="Linux 端的 ID" autofocus>
+    <label for="password">密码</label>
+    <input id="password" type="password" required autocomplete="current-password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" enterkeyhint="go" placeholder="6 位数字密码">
+    <button id="go" class="primary">连接桌面 <svg><use href="#arrow"/></svg></button>
+    <button type="button" id="cancel" hidden>取消连接</button>
+    <p id="status" role="status" aria-live="polite"></p>
+  </form>
+</main>
+<section id="room" hidden>
+  <header>
+    <strong><svg><use href="#monitor"/></svg> Linux</strong>
+    <div id="display" role="group" aria-label="切换显示器" hidden></div>
+    <select id="mode" aria-label="画质" title="画质">
+      <option value="auto">自动</option>
+      <option value="3">原生 · 最高 1440p</option>
+      <option value="2">清晰 · 1080p</option>
+      <option value="1">流畅 · 720p</option>
+      <option value="0">省流 · 540p</option>
+    </select>
+    <button id="zoom" aria-pressed="false" title="按视频原始像素查看">1:1</button>
+    <span id="route">连接中</span>
+    <button id="metrics" aria-expanded="false" aria-controls="panel" aria-label="连接详情"><svg><use href="#pulse"/></svg><span id="summary">连接详情</span></button>
+    <button id="full" aria-label="切换全屏" title="全屏"><svg><use href="#expand"/></svg></button>
+    <button id="bye" aria-label="断开连接" title="断开连接"><svg><use href="#power"/></svg><span>断开</span></button>
+  </header>
+  <div id="stage">
+    <div id="viewport"><video id="screen" autoplay muted playsinline disablepictureinpicture></video></div>
+    <div id="tip" role="status">等待画面</div>
+    <div id="mirrorHint" role="status" hidden></div>
+    <aside id="panel" hidden>
+      <div class="heading"><b>连接详情</b><button id="dismiss" aria-label="关闭详情">×</button></div>
+      <dl>
+        <dt>线路</dt><dd id="path">WebRTC</dd>
+        <dt>网络往返</dt><dd id="network">—</dd>
+        <dt>控制通道往返</dt><dd id="rtt">—</dd>
+        <dt>采集与编码</dt><dd id="encode">—</dd>
+        <dt>接收缓冲 / 解码</dt><dd id="decode">—</dd>
+        <dt>帧率 / 丢包</dt><dd id="loss">—</dd>
+        <dt>画面</dt><dd id="pixels">—</dd>
+      </dl>
+      <button id="probe">测量画面回显</button>
+      <p id="result" role="status">左上角会短暂闪烁。测量控制消息发出到视频标记显示的时间，不含软件响应。</p>
+    </aside>
+  </div>
+  <form id="composer" hidden>
+    <input id="typed" maxlength="128" placeholder="输入文字后发送" autocomplete="off" autocapitalize="off" aria-label="输入文字">
+    <button class="primary">发送</button><button id="hideKeys" type="button" aria-label="收起键盘">×</button>
+  </form>
+  <footer>
+    <button id="pan" aria-pressed="false" hidden>平移</button>
+    <button id="toggle" aria-pressed="true">暂停控制</button>
+    <button id="keys"><svg><use href="#keyboard"/></svg>键盘</button>
+    <button id="right" aria-pressed="false">右键</button>
+    <button data-key="Enter">回车</button><button data-key="Backspace">退格</button>
+    <button data-key="Escape">Esc</button><button data-key="Tab">Tab</button>
+    <button data-mod="ControlLeft" aria-pressed="false">Ctrl</button>
+    <button data-mod="AltLeft" aria-pressed="false">Alt</button>
+    <button data-mod="ShiftLeft" aria-pressed="false">Shift</button>
+    <button data-key="ArrowLeft">←</button><button data-key="ArrowUp">↑</button>
+    <button data-key="ArrowDown">↓</button><button data-key="ArrowRight">→</button>
+  </footer>
+</section>
+<script>
+'use strict'
+/* JS */
+</script>
+</body>
+</html>

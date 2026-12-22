@@ -9,3 +9,11 @@ wheels/
 device.key
 freedesktop-windows.html
 private-pair/
+
+.env
+*.local.json
+.pytest_cache/
+.ruff_cache/
+
+profile.json
+config.json

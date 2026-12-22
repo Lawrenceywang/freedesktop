@@ -1,0 +1,57 @@
+# Single Linux VPS with a public IP and a DNS A record.
+services:
+  edge:
+    image: caddy:2-alpine
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+  broker:
+    image: node:22-alpine
+    network_mode: host
+    restart: unless-stopped
+    user: node
+    read_only: true
+    working_dir: /app
+    command: ["node", "server/broker.mjs"]
+    volumes:
+      - ../server:/app/server:ro
+      - ../docs:/app/docs:ro
+    environment:
+      FD_HOST_TOKEN: ${FD_HOST_TOKEN:?set FD_HOST_TOKEN}
+      FD_TURN_SECRET: ${FD_TURN_SECRET:?set FD_TURN_SECRET}
+      FD_TURN_URLS: turn:${DOMAIN}:3478?transport=udp,turn:${DOMAIN}:3478?transport=tcp
+  turn:
+    image: coturn/coturn:4
+    network_mode: host
+    restart: unless-stopped
+    command:
+      - -n
+      - --log-file=stdout
+      - --realm=${DOMAIN}
+      - --use-auth-secret
+      - --static-auth-secret=${FD_TURN_SECRET}
+      - --listening-port=3478
+      - --listening-ip=${LOCAL_IP:?set LOCAL_IP}
+      - --relay-ip=${LOCAL_IP}
+      - --external-ip=${PUBLIC_IP:?set PUBLIC_IP}/${LOCAL_IP}
+      - --fingerprint
+      - --min-port=49160
+      - --max-port=49259
+      - --no-tls
+      - --no-dtls
+      - --no-cli
+      - --no-multicast-peers
+      - --no-software-attribute
+      - --total-quota=64
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      - --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+volumes:
+  certificates:

@@ -1,53 +1,97 @@
-# freedesktop 0.1.3 快连
+# freedesktop 0.2.0
 
-用 Windows 的 Chrome 或 Edge 控制 Ubuntu 22.04 x86_64 的 Xorg 桌面。仅在已获准的设备和网络上启动。运行期间，持有匹配的专属网页及密码的人可以查看并控制整个桌面。按 Ctrl+C 停止共享。
+[打开手机和 Windows 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.0) · [下载 Ubuntu 快连包](https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz)
 
-[下载 Ubuntu 快连版](https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz) · [网页控制端](https://lawrenceywang.github.io/freedesktop/?v=013)
+Windows 和手机用浏览器控制已登录的 Linux Xorg 桌面。Linux 窗口显示本机 ID 和 6 位数字密码，网页上的**用户名就是本机 ID**。ID 和密码在重启后保留。一个 Linux 窗口同时接受一台控制端。
 
-## 已有 PIN 的用户
+## 开始使用
 
-在 Ubuntu 按 Ctrl+C 退出旧程序。将上面的下载文件放在原来的 `freedesktop-ubuntu.pyz` 旁边，在该目录打开终端运行一次。
+1. 在 Ubuntu 22.04 x86_64 的图形桌面运行下方命令。首次下载约 50 MB 运行库并校验 SHA-256。安装完成后可以从应用菜单打开 **freedesktop 快连**。也可以省略 `--install`，仅运行本次程序。
+2. 打开应用会自动进入 **等待连接**，无需在 Linux 上点确认。首次启动会生成 9 位 ID 和 6 位密码。要查看或修改凭据，先点 **暂停共享**，点密码框右侧的眼睛即可查看。可直接修改两个字段，点 **恢复共享** 自动保存并重新等待连接。ID 支持中英文、数字、点、下划线和短横线，英文不区分大小写。前导零会保留。
+3. 在 Windows 的 Chrome、Edge 或手机的新版浏览器打开固定网页，输入用户名和密码。输完第六位自动连接。单击 **断开** 后可以换设备登录。
+4. 在 Linux 点 **暂停共享** 或关闭窗口可以立即停止远控。最小化不影响共享，手动暂停后最小化再还原仍会保持暂停。下次打开应用时自动等待登录。程序不会设置开机自启。
 
 ```sh
 /usr/bin/python3 freedesktop-quick.pyz --install
 ```
 
-出现「0.1.3 快连」和「正在等待 Windows 连接」后，在 Windows 打开原来的专属网页。使用新网页并已记住设备时，填完六位数字自动连接。旧网页需要点连接按钮。以后在 Ubuntu 应用菜单点 **freedesktop 快连**。旧的 PIN 图标仍使用旧程序。
+需要 GTK 3、PyGObject、X11 和 XTEST。使用当前用户运行，不用 sudo。Wayland、登录前控制、解除锁屏和多用户并发均未实现。旧版配对文件与新版协议不通用。新程序不会读取或删除旧设备密钥。
 
-- 快连会复用当前包旁、`~/private-pair` 或 `~/.local/share/freedesktop` 下的专属文件，也支持已安装的旧快连包。若放在其他目录，用 `--pair /path/to/freedesktop-ubuntu.pyz` 指定文件。仅使用自己保存的文件。
-- 首次下载约 50 MB 运行库并核对 SHA-256。也能将 [0.1.2 Ubuntu 运行库压缩包](https://github.com/Lawrenceywang/freedesktop/releases/download/v0.1.2/freedesktop-0.1.2-ubuntu22.04-x86_64.tar.gz) 放在快连包旁。程序只提取其中的 lib。旧 Release 的启动程序仍会要求确认。
-- 该操作添加用户菜单项，保留旧图标，不设置开机自启。快连在 `~/.local/share/freedesktop-quick` 保存程序、运行库和设备密钥。不要上传该目录或专属文件。
-- 在 Ubuntu 命令行加 `--direct` 可让本次会话仅尝试直连。默认直连失败时允许加密中继。Ubuntu 只接受前台终端启动。
+## 选择固定网页
 
-## 首次使用
+| 使用方式 | 网页 | 网络条件 |
+| --- | --- | --- |
+| 专用公网服务，推荐 | 下方部署的 HTTPS 域名 | 两端主动向外建立连接。可通过 TURN 中继跨运营商、移动网络和部分受限网络 |
+| 公共信令 | [GitHub Pages 控制网页](https://lawrenceywang.github.io/freedesktop/?v=0.2.0)，也可在电脑本地打开下载的 `freedesktop.html` | 使用 ppng.io 传信令，WebRTC 需能直连。没有 TURN 时，某些 NAT 和禁用 UDP 的网络无法连接 |
 
-无旧设备时，运行 `/usr/bin/python3 freedesktop-quick.pyz --install --new`，自定六位密码。仅首次需要把生成的 `freedesktop-windows.html` 私下复制到自己的 Windows 电脑。可直接打开它，或在网页控制端导入一次并记住设备。以后输入密码即可，已连接且页面处于前台时可直接操作。切换标签页会暂停控制。
+没有配置专用服务时，Linux 窗口显示 GitHub Pages 地址。手机打开后应看到「连接 Linux 桌面 0.2.0」和用户名、密码两个输入框。如果仍看到旧版配对文件入口，请使用上方带版本号的链接。配置了专用服务后，改用 Linux 窗口显示的专用域名，公共网页无法连接专用服务上的设备。
 
-公开下载包不含任何设备密钥。六位密码仅用于本机解锁，不能作为设备标识。请妥善保存私有文件。关闭 Ubuntu 程序停止本次共享。若文件外泄，先停止所有旧程序，弃用旧设备密钥，并在新的私有目录重新生成一组文件。
+## 部署公网服务
 
-## 传输与延迟
+准备一台到两端往返时间都低的 Linux 公网服务器，安装 Docker Compose v2。将域名的 A 记录直接指向服务器。使用项目根目录或解压构建生成的 `freedesktop-server.zip`。下列域名和 IP 是示例。
 
-先尝试 WebRTC 直连，换端口和 STUN 服务重试。仍未成功时，若允许中继，将使用 ppng.io 加密转发。应急中继可能有数百毫秒延迟，需要新版 Chrome 或 Edge、WebCodecs 和 HTTPS 流式上传。连接失败或掉线后可以再次发起连接。仅使用临时连接码时可在网页配置经批准的 TURN 节点。
+```sh
+cd deploy
+python3 init.py desk.example.com 203.0.113.10
+docker compose up -d
+```
 
-## 限制与隐私
+- 如果云主机网卡只有内网地址，初始化时附加 `--local-ip 10.0.0.8`，替换为实际地址。公网 IP 要正确映射到该网卡。
+- 服务器需要 TCP 80、443 供 Caddy 签发证书和提供网页，TCP/UDP 3478 和 UDP 49160–49259 供 TURN 使用。信令进程只在 127.0.0.1:8080 监听。被控电脑无需开放入站端口。TURN 端口配置参见 [coturn 容器说明](https://github.com/coturn/coturn/blob/master/docker/coturn/README.md)。
+- `init.py` 生成 `.env` 和 `host.local.json`，不会覆盖现有文件。`.env` 仅留在服务器。将 `host.local.json` 通过可信方式放在被控 Linux 的 `~/.config/freedesktop/config.json`，权限设为 600，重新打开 Linux 应用。该文件只用于主机注册，控制端始终只输入用户名和密码。
+- 使用 `--config 文件路径` 可临时指定配置。也可用 `FD_SITE` 和 `FD_HOST_TOKEN` 设置站点根地址和主机注册令牌。使用 `--direct` 禁用中继。应用菜单默认读取上述标准路径。
+- 生产环境使用自己控制的站点和信令服务。网页代码和信令服务属于信任边界。六位数字的组合有限，请勿复用其他密码。个人设置以可读取的形式保存在仅本人可读写的 `~/.config/freedesktop/profile.json`，不要公开、同步或提交此文件和服务配置。
 
-- 被控端使用系统自带的 /usr/bin/python3 3.10、X11、XTEST 和系统证书，快连会在首次使用时安装其余依赖。没有系统服务、开机启动、登录前控制或自动解锁。请勿为此关闭锁屏、公司安全策略或防火墙。关机、休眠、注销或退出程序会影响可用性。临时模式重启时会更换连接码，快连会保留设备。
-- 直连通过 WebRTC ICE 尝试 IPv4、IPv6 和 UDP 穿透，使用 DTLS 数据通道和 SRTP。可选的 TURN 中继仍由 WebRTC 加密。ppng.io 应急中继为独立的 HTTPS 流式通道，使用 [Piping Server](https://github.com/nwtgck/piping-server) 的公共实例 ppng.io。画面和控制各用独立的一次性 AES-GCM 会话密钥和递增序号。接收端验证每帧；验证失败或心跳超时会停止会话。
-- 两种方式都使用 ppng.io 传递 AES-GCM 加密的配对信息，第一次通过 Cloudflare STUN 探测地址，重试时改用 Google STUN。第三方服务可见 IP、时间、流量等元数据。请核对网页地址，妥善保管连接码，勿将其放进 URL 或截图。网络策略和 VPN 可能改变实际路径。
-- 使用所有显示器的合并桌面。最高 1280×720、目标 30 fps。NVENC 初始化失败会回退到 CPU x264。顶部显示实际连接方式。WebRTC 下“网络”是候选地址对的当前往返时间，“键鼠往返”是控制通道心跳，缓冲与解码为相邻采样间隔内的均值。采集编码来自主机。应急中继显示心跳发出到收到包含回应的压缩帧的用时。各指标有重叠，不能直接相加，也不能等同于操作到屏幕显示的总延迟。
-- 预览版未做独立安全审计，先用无敏感内容的会话测试。公司设备请遵守单位远程访问规定。
+## 显示器与清晰度
 
-## 排查
+- 网页顶部并排显示 **屏幕 1**、**屏幕 2** 和 **全部屏幕**。按屏幕位置从左至右编号，星号标注主屏，高亮表示当前画面。点按钮切换，鼠标坐标跟随切换。Xorg 如果只报告一个宽高比达到 3:1 的超宽桌面，会额外提供左右半屏。改变显示器布局后重新连接即可刷新。
+- 文字太小时选 **清晰** 或 **原生**，再点 **1:1** 按视频像素显示。在小屏幕上点 **平移**，拖到要操作的位置后点 **结束平移**。点 **适配** 回到全景。手机横屏能显示更多内容。
+- 异地默认显示主屏。在被控 Linux 本机打开控制网页时，网页标题会带临时窗口标记。X11 识别到标记后，按钮会标注 **本机窗口**，优先显示另一屏。主动切回或选择全部屏幕时，视频中会遮住控制窗口所在区域，移开窗口即可查看。只在本机匹配标题，不传输窗口标题。
+- 某些内嵌浏览器不会将网页标题同步到 X11 窗口，无法自动识别时，直接点另一屏的按钮。窗口遮挡只用于减少画面嵌套，不能用来隐藏敏感内容。
+- 自动档默认按单屏最高 1920×1080 传输，持续拥塞时逐级降低，稳定后再提升。真实分辨率和帧率取决于屏幕、[浏览器提供的 H.264 接收能力](https://www.rfc-editor.org/rfc/rfc6184.html#section-8.1)与网络。不会放大原本较小的桌面。点连接详情查看实际视频尺寸。
 
-- 收不到主机响应时先检查 Ubuntu 终端是否显示“正在等待 Windows 连接”或“等待网页连接”、连接码是否仍有效、双方时钟是否同步以及能否访问 https://ppng.io 。Windows 浏览器的 HTTPS 配对请求可能经过 Clash。
-- 已配对但无法直连时检查两端网络和公司允许的 UDP、IPv6 策略。“无公网映射候选”本身不能证明哪端阻断。可以请管理员提供获准的访问路径。不要开放公网桌面端口。
-- 黑屏时在本机核实当前登录的 Xorg 会话、XTEST 及终端错误。首次测试保留原本可用的远程工具。结束会话后主机可能要等心跳超时才能接受下一次连接。
-- 已在 Windows 使用合成图像和模拟输入测试 H.264、数据通道、密钥校验、中继完整性、CPU 回退和 Chrome 页面互通。浏览器测试覆盖模拟配对和真实 ppng.io 加密配对，强制直连失败测试通过真实加密中继传输了合成画面和模拟键鼠。已验证首次直连失败后换端口再次直连。未在 Ubuntu 真机验证 X11、NVIDIA 驱动、指定 TURN 节点、两台异地机器之间的连接和时延。
+| 档位 | 横屏最大画面 | 目标帧率上限 | 编码码率上限 |
+| --- | --- | --- | --- |
+| 原生 | 2560×1440 | 30 fps | 18 Mbps |
+| 清晰 | 1920×1080 | 60 fps | 12 Mbps |
+| 流畅 | 1280×720 | 60 fps | 6 Mbps |
+| 省流 | 960×540 | 45 fps | 2.8 Mbps |
 
-## 源码构建与测试
+## 操作与延迟
 
-在仓库目录运行 `python3 build_quick.py` 生成公开包 `dist/freedesktop-quick.pyz`。构建仅打包列出的源码和未绑定设备的网页，已有输出不会被覆盖。发布时只复制该构建产物。修改网页后同步更新 `docs/index.html`，由 GitHub Pages 从 main 的 docs 目录发布。
+- 电脑支持鼠标、滚轮、拖动和物理键盘。手机支持点按左键、长按右键、单指拖动、双指滚动。底部工具栏可以横向滚动。点 **键盘** 使用系统输入法，点 **发送** 提交文字。中文依赖 Linux 应用支持 GTK / IBus Unicode 输入，英文符号按 US 键盘布局处理。部分系统快捷键会被本地系统或浏览器拦截。
+- 切到后台暂停控制并将画面降到 2 fps，回到网页点 **恢复控制**。失焦、掉线和停止共享时释放按键。主机在浏览器计时器受限时主动探测，前台和后台分别容忍 18 秒和 90 秒的完全失联。
+- 控制与鼠标移动两条通道都能回传最近一次控制心跳的确认。前台超过 3 秒没有确认会暂停输入，Linux 在 4 秒收不到有序心跳时释放按键。恢复后会保留手动暂停状态。超过 12 秒仍无确认或连接已断开时，网页会在 55 秒内最多重连 5 次。可随时取消。
+- 自动重连使用只驻留在内存的临时凭据，经已建立的 WebRTC 通道下发，掉线后 60 秒内有效。连接恢复时更换凭据。手动断开、关闭网页、重新启动 Linux 共享或超时后需要重新登录。升级时请同时更新 Linux 端和网页。
+- **50 ms 是控制消息到画面回显的目标**。点上方的往返时间打开连接详情。网络往返、控制往返、采集编码、接收缓冲和解码各自统计，有重叠。点 **测量画面回显** 时，主机在下一次采集时给视频左上角临时加标记。浏览器识别实际返回的视频帧，使用预计显示时间统计 20 次采样的中位数和 P95。不含应用处理、物理显示器响应或手指按下到浏览器收到事件的时间。浏览器不支持视频帧回调时无法测量。
+- 主机固定使用 CPU x264 低延迟编码，跳过可能导致进程崩溃的 NVIDIA 驱动初始化。CPU 负载高时可选省流量档。尽量使用低往返的直连或就近的 TURN 节点。实际公网时延受距离、拥塞、设备性能和屏幕刷新率影响。
 
-部署开发依赖后运行 `python3 test_quick.py` 和 `python3 test_direct.py`。浏览器互通测试 `python3 test_pair.py` 及 `python3 test_browser.py` 还需要 Playwright 和 Chrome。默认使用模拟画面、模拟输入和本机信令。
+## 工程结构
 
-原始源码启动仍支持临时连接码。运行 `python3 host.py` 共享或用 `python3 host.py --direct` 禁用中继。原版构建脚本 build.py 为旧格式预览包保留。
+- `desktop/window.py` 管理 GTK 主窗口和共享线程。`host.py` 负责登录、单个会话和清理。`desktop/access.py` 管理个人设置、一次性登录挑战和限速，连续五次密码错误暂停登录一分钟。
+- `desktop/signaling.py` 和 `server/broker.mjs` 在 HTTPS 上交换登录与连接信息。浏览器用主机当次公钥封装挑战、密码和随机会话密钥，凭据及 SDP 使用 AES-GCM 传送。专用服务为两端签发[限时 TURN 凭据](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf)。公共模式的信令地址由 ID 和密码派生，服务方能观察连接元数据。公共模式不适合敏感桌面。
+- `desktop/peer.py` 建立 WebRTC，视频走 H.264/SRTP。控制消息走可靠有序数据通道，鼠标移动走无重传通道并丢弃迟到的位置。`desktop/video.py` 单线程采集编码，不排队补帧。`desktop/session.py` 和 `desktop/x11.py` 管理输入和按键释放。
+- `web/` 是浏览器源码。构建脚本生成单文件网页和公开包，无需 npm 打包。部署后重启 broker 以载入新网页。
+
+## 开发和构建
+
+```sh
+python3 build_quick.py
+python3 -m venv --system-site-packages .venv
+. .venv/bin/activate
+python3 -m pip install -r requirements.txt
+python3 host.py
+```
+
+`build_quick.py` 会同步生成 `freedesktop.html`、`docs/index.html`、`freedesktop-quick.pyz` 和 `dist/` 下的交付包。离线版可用 `python3 build.py wheels dist` 从 `wheels.sha256` 指定的 Ubuntu wheel 构建。
+
+```sh
+python3 -m unittest -v test_access test_quick test_direct test_viewer
+python3 -m pip install playwright
+python3 test_browser.py
+python3 test_local_viewer.py
+```
+
+在已安装快连运行库和 Xvfb 的 Linux 上，可运行 `python3 test_linux_app.py`。测试使用临时用户目录和虚拟屏幕，检查打开应用自动注册、暂停和恢复、默认编码器、画质切换与退出。
+
+浏览器互通测试使用本机 Chrome、Node.js 22 或更新版、回环网络和模拟输入，不访问真实桌面。`test_local_viewer.py` 额外需要 Xvfb，在同一虚拟桌面运行浏览器与采集端，检查本机窗口定位、遮挡及移动后切屏。测试覆盖公网服务的本机信令链路、模拟公共信令、双屏切换、1:1 平移、触摸输入、心跳丢失、后台计时器停顿、输入释放和 WebRTC 断线重连。跨公网、真实 TURN、Windows 和实体手机的表现需要在目标环境中测量。

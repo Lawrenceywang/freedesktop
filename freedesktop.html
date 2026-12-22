@@ -1,575 +1,1197 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="freedesktop-pair" content="">
-<meta name="theme-color" content="#0c171b"><title>freedesktop • 个人远控</title>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#091316;color:#e6f5f4;font:15px/1.5 system-ui,"Microsoft Yahei",sans-serif;overscroll-behavior:none}
-button,input,select{font:inherit;color:inherit;border:1px solid #365156;background:#192e32;min-height:42px;border-radius:10px;padding:7px 13px}button,select{cursor:pointer;touch-action:manipulation}button:hover{border-color:#52ccba}button:active{transform:scale(.98)}button.primary,button.on{background:#74e2bc;color:#04231c;font-weight:650;border-color:transparent}
-input:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid #86ebd9;outline-offset:2px}
-[hidden]{display:none!important}.logo{display:flex;align-items:center;gap:12px;font-size:20px;font-weight:700;letter-spacing:2px}.glyph{height:29px;width:35px;color:#71deb8;display:inline-block}
-#gate{min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:radial-gradient(ellipse at 35% 0,#133c3d,transparent 64%);padding:18px}
-form{width:min(452px,100%);padding:30px;border-radius:22px;background:#112328;border:1px solid #30484a;box-shadow:0 20px 75px #0003}h1{font-size:26px;margin:30px 0 4px}p{color:#a6c1c0;overflow-wrap:anywhere}#host{font-size:13px;margin:0 0 26px}label{display:block;color:#c4d9db;font-size:14px}#pin{width:100%;margin:8px 0 14px;letter-spacing:1.5px;padding:13px;font-size:17px;background:#07181b}#go{width:100%;min-height:48px}#err{margin:8px 0 0;color:#ffbd9d;font-size:14px}#room{height:100vh;height:100dvh;display:flex;flex-direction:column}
-header,footer,#composer{display:flex;align-items:center;gap:9px;background:#122529;padding:10px 14px;flex-shrink:0}header{font-size:14px;flex-wrap:wrap}header b{max-width:24vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#route{color:#86e5c6}#stats{color:#bdd3d4;font:13px ui-monospace,monospace}#bye{margin-left:auto;color:#ffb09b;background:#35262a;border-color:#5e3c40}
-#stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#030a0c;overflow:hidden;position:relative}
-video{display:block;max-width:100%;max-height:100%;width:auto;height:auto;aspect-ratio:var(--ratio);touch-action:none;user-select:none;cursor:default}
-#stage.live video{cursor:crosshair}#tip{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);background:#152b31ec;border:1px solid #335154;border-radius:20px;padding:7px 16px;pointer-events:none;text-align:center;white-space:nowrap}
-footer{overflow-x:auto;white-space:nowrap}footer>*{flex-shrink:0}#composer{border-top:1px solid #284247}#typed{flex:1;min-width:0}#mode{margin-left:auto}
-@media(max-width:650px),(max-height:510px){header,footer,#composer{gap:6px;padding:6px 8px}header{font-size:12px}button,select{font-size:13px;padding:5px 10px;min-height:38px}#stats{font-size:12px}.glyph{width:26px}}
-#pin{margin-bottom:5px}
-#pin[aria-invalid=true]{border-color:#f3ab89}
-#codeHelp{display:flex;gap:8px;align-items:baseline;justify-content:space-between;font-size:13px;color:#a6c1c0;margin:0 0 16px}
-#codeCount{flex:none;font-variant-numeric:tabular-nums}
-#codeCount.ready{color:#74e2bc}
-#codeCount.bad{color:#ffbd9d}
-#localPair{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 12px;flex-wrap:wrap;font-size:13px}
-#localPair button{font-size:13px;min-height:32px;padding:4px 10px}
-#localPair span{color:#86e5c6}
-#pin.numeric{letter-spacing:.38em}
-#pin.numeric::placeholder{letter-spacing:0}
-</style></head><body>
-<div id="gate"><form id="connect"><div class="logo"><svg class="glyph" viewBox="0 0 40 32" fill="none" stroke="currentColor" stroke-width="2.6"><rect x="2" y="2" width="31" height="23" rx="5"/><path d="M10 30h16m-8-5v5"/><path d="M20 13l17 6-7 3-3 7z" fill="#112328"/></svg>freedesktop</div>
-<h1>连接 Ubuntu 桌面</h1><p id="host">优先直连 &nbsp;·&nbsp; WebRTC &nbsp;·&nbsp; 0.1.3 快连</p>
-<div id="localPair">
-<span id="pairState">首次使用固定 PIN</span>
-<button type="button" id="chooseDevice">选择配对文件</button>
-<button type="button" id="forgetDevice" hidden>移除配对</button>
-<input id="importPair" type="file" accept=".html" hidden>
-</div>
-<label for="pin" id="pinTitle">或用 Ubuntu 连接码</label><input id="pin" type="password" placeholder="粘贴 FD1- 开头的完整连接码" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="codeHelp err">
-<div id="codeHelp"><span>选中整行，按 Ctrl+Shift+C 复制</span><span id="codeCount" role="status">0 / 47 位</span></div>
-<label id="keepLabel" hidden style="display:flex;align-items:center;gap:7px;margin-bottom:12px;font-size:13px"><input id="keepPair" style="min-height:auto" type="checkbox">在这台私人电脑记住配对文件，不保存 PIN</label>
-<div id="options"><label for="policy">连接方式</label>
-<select id="policy" style="width:100%;margin:6px 0 14px"><option value="auto">优先直连，失败后使用应急中继</option><option value="direct">仅直连</option></select>
-<details id="advanced" style="font-size:13px;color:#a6c1c0;margin-bottom:16px">
-<summary style="cursor:pointer">可选 · 就近 TURN 中继</summary>
-<p>有单位批准的节点时再填。首次直连失败且双方允许中继时才尝试，仍失败会使用 ppng.io 应急，延迟可能较高。请只填短期凭据，切勿填 API 密钥。</p>
-<label>TURN 地址<input style="width:100%" id="turnURL" autocomplete="off" placeholder="turn:relay.example.org:3478"></label>
-<label>用户名<input style="width:100%" id="turnUser" autocomplete="off"></label>
-<label>临时密码<input style="width:100%" id="turnPass" type="password" autocomplete="off"></label>
-</details></div>
-<button id="go" class="primary">连接桌面</button><p id="err" role="alert"></p>
-<p id="help" style="font-size:13px;margin:20px 0 0">使用 Cloudflare 和 Google STUN 探测地址，ppng.io 交换加密信令。直连失败时可通过加密中继转发画面和键鼠。服务商可见地址、时间和流量。仅在获准的设备和网络上使用。</p><p id="download" style="font-size:13px;margin-bottom:0"><a style="color:#86e5c6" href="https://github.com/Lawrenceywang/freedesktop/raw/refs/heads/main/freedesktop-quick.pyz" target="_blank" rel="noopener noreferrer">下载 Ubuntu 快连版</a> · <a style="color:#86e5c6" href="https://github.com/Lawrenceywang/freedesktop#readme" target="_blank" rel="noopener noreferrer">使用说明</a></p></form></div>
-<div id="room" hidden><header><b id="name"></b><span id="route">检测中</span><span id="stats"></span><button id="bye">断开</button></header>
-<main id="stage"><video id="screen" autoplay muted playsinline disablepictureinpicture></video><div id="tip">等待画面</div></main>
-<footer><button id="toggle" class="primary">开始控制</button><button id="rc">右键</button><button data-key="Enter">回车</button><button data-key="Backspace">退格</button><button data-key="Escape">Esc</button><button data-dir="3">上滚</button><button data-dir="-3">下滚</button>
-<select id="mode" aria-label="画面模式"><option value="0">流畅</option><option value="1" selected>均衡</option><option value="2">高码率</option></select><button id="full">全屏</button></footer></div>
-
+<html lang="zh-CN" data-signaling="public">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#10151e">
+<meta name="referrer" content="no-referrer">
+<title>freedesktop 0.2.0 · 远程桌面</title>
+<style>* { box-sizing: border-box }
+:root {
+  color-scheme: dark;
+  font: 15px/1.5 system-ui, "Microsoft Yahei", sans-serif;
+  --muted: #a9b8cc;
+  --edge: #324056;
+  --blue: #94c1ff;
+  --mint: #6de8c7;
+  background: #0e141e;
+  color: #f3f7fc;
+}
+body { margin: 0; overscroll-behavior: none }
+[hidden], .symbols { display: none !important }
+button, input, select {
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  padding: 8px 13px;
+  min-height: 42px;
+  background: #1b2534;
+}
+button, select { cursor: pointer; touch-action: manipulation }
+button, strong, .brand { display: inline-flex; align-items: center; justify-content: center; gap: 8px }
+button:disabled { opacity: .6; cursor: wait }
+button:hover, select:hover { border-color: var(--blue) }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px }
+button.primary { background: var(--blue); border-color: transparent; color: #081c39; font-weight: 650 }
+button[aria-pressed=true] { color: var(--mint); background: #143530; border-color: #28564d }
+svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8 }
+input { width: 100%; font-size: 16px; min-width: 0; background: #0c131e; padding: 13px }
+#username { margin-bottom: 16px }
+#password:not(:placeholder-shown) { letter-spacing: 5px }
+input::placeholder { color: #8191aa }
+#gate { display: grid; min-height: 100vh; min-height: 100dvh; place-content: center; justify-items: center; padding: 22px; gap: 25px }
+.brand { font-size: 21px; font-weight: 650; letter-spacing: .2px }
+.brand svg { color: var(--blue); width: 29px; height: 29px }
+#join { width: min(410px, calc(100vw - 36px)); min-width: 0; padding: 30px; border-radius: 22px; background: #151e2c; border: 1px solid #29364a; box-shadow: 0 24px 70px #04091055 }
+h1 { font-size: 24px; margin: 0 0 24px }
+h1 small { margin-left: 4px; color: var(--muted); font-size: 13px; font-weight: 500 }
+p { margin: 6px 0 22px; font-size: 14px; color: var(--muted); overflow-wrap: anywhere }
+label { display: block; font-size: 14px; margin-bottom: 7px }
+#join button { width: 100%; min-height: 48px; margin-top: 14px }
+#status { margin: 14px 0 0; color: var(--mint) }
+#status:empty { display: none }
+#status.error, #result.over { color: #ffb493 }
+#room { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: #05080d }
+header, footer, #composer { display: flex; align-items: center; gap: 8px; flex: none; background: #101721; padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left)) }
+header { border-bottom: 1px solid #253245; padding-top: max(8px, env(safe-area-inset-top)) }
+header strong { margin-right: 6px }
+header > * { flex: none; white-space: nowrap }
+header select { padding-inline: 8px; min-width: 0; text-overflow: ellipsis }
+#display { display: flex; flex-shrink: 1; min-width: 0; gap: 4px; overflow-x: auto; scrollbar-width: thin; overscroll-behavior-x: contain }
+#display button { flex: none; gap: 5px; padding-inline: 10px; color: var(--muted); font-variant-numeric: tabular-nums }
+#display button:focus-visible { outline-offset: -3px }
+#display button[aria-pressed=true] { color: var(--mint); border-color: var(--mint); background: #123932 }
+#display [data-side]::before { content: attr(data-side); color: inherit; opacity: .8; font-size: .85em }
+#display .primary-screen::after { content: "★"; font-size: .8em }
+#display button[aria-busy=true] { opacity: 1; color: var(--blue); border-color: var(--blue) }
+#display button[aria-busy=true]::after { content: ""; width: 10px; height: 10px; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: spin 1s linear infinite }
+@keyframes spin { to { transform: rotate(360deg) } }
+.local-screen { font-size: 12px; line-height: 18px; padding-inline: 5px; border-radius: 4px; background: #4a351f; color: #ffd19b }
+#mode { width: 10em }
+#zoom { width: 4em }
+#route { color: var(--mint); font-size: 14px }
+#metrics { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--blue) }
+#bye { color: #ffacaa; background: #2e2129; border-color: #543339 }
+#stage { position: relative; min-height: 0; flex: 1; display: grid; place-items: center; grid-template: minmax(0, 1fr) / minmax(0, 1fr); overflow: hidden }
+#viewport { position: absolute; inset: 0; display: flex; overflow: hidden; overscroll-behavior: contain }
+#viewport.native { overflow: auto; scrollbar-width: thin }
+video { display: block; flex: none; margin: auto; touch-action: none; user-select: none; -webkit-touch-callout: none; -webkit-user-select: none }
+.live video { cursor: crosshair }
+#viewport.panning video { cursor: grab }
+#viewport.panning video:active { cursor: grabbing }
+#tip { position: absolute; bottom: 10px; text-align: center; padding: 7px 16px; border-radius: 22px; background: #111d30ea; pointer-events: none; font-size: 14px }
+footer { border-top: 1px solid #253245; overflow-x: auto; white-space: nowrap; padding-bottom: max(8px, env(safe-area-inset-bottom)); scrollbar-width: thin }
+footer > * { flex: none }
+#panel { position: absolute; top: 8px; right: 8px; background: #131c29f7; border: 1px solid var(--edge); border-radius: 15px; box-shadow: 0 12px 48px #0005; width: min(340px, 100% - 16px); max-height: calc(100% - 16px); overflow-y: auto; padding: 14px 18px }
+.heading { display: flex; justify-content: space-between; align-items: center }
+#dismiss { padding: 0 12px; font-size: 20px; background: transparent; border: none }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 8px; font-size: 14px }
+dt { color: var(--muted) }
+dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
+#probe { width: 100%; color: var(--blue) }
+#result { font-size: 13px; margin: 10px 0 0 }
+#composer button { flex: none }
+@media (max-width: 1200px) {
+  header strong, #bye span { display: none }
+  .local-screen { font-size: 0; line-height: 0 }
+  .local-screen::before { content: '本机'; font-size: 12px; line-height: 18px }
+}
+@media (max-width: 960px), (max-height: 500px) {
+  #route { display: none }
+  #mode { flex-shrink: 1 }
+  #display button { padding-inline: 7px; gap: 3px }
+}
+@media (max-width: 855px) {
+  #summary { display: none }
+  #display [data-side]::before { display: none }
+}
+@media (max-width: 640px), (max-height: 500px) {
+  #gate { padding: 16px; gap: 16px }
+  #join { padding: 20px }
+  header, footer, #composer { gap: 6px; font-size: 14px }
+  header strong, #bye span, #summary { display: none }
+  button, select { padding: 7px 10px; min-height: 40px }
+  #route, #metrics { font-size: 13px }
+}
+@media (max-width: 640px) {
+  header { flex-wrap: wrap }
+  #display { flex: 1 1 100%; font-size: 14px }
+  #display button { flex: 1 0 auto }
+}
+@media (max-width: 520px) {
+  header { gap: 4px; padding-inline: max(5px, env(safe-area-inset-left)) max(5px, env(safe-area-inset-right)) }
+  header button, header select { padding-inline: 6px }
+  #mode { flex: 1; font-size: 13px }
+  #zoom { width: 46px }
+}
+@media (max-height: 500px) {
+  .brand { display: none }
+  header, footer { padding-top: 3px; padding-bottom: 3px }
+  header button, footer button, select { min-height: 34px; padding-block: 4px }
+}
+#mirrorHint { position: absolute; top: 10px; max-width: calc(100% - 24px); background: #172438ed; color: #f9d599; pointer-events: none; text-align: center; padding: 6px 14px; border-radius: 10px; font-size: 13px }</style>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M8 21h8m-4-4v4m1-12 6 2-3 1-1 3z"/></symbol>
+  <symbol id="keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1m4 0h.1m4 0h.1m4 0h.1M6 12h.1m4 0h.1m4 0h.1m4 0h.1M8 15h8"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+  <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+  <symbol id="power" viewBox="0 0 24 24"><path d="M12 2v9m-5-6a9 9 0 1 0 10 0"/></symbol>
+</svg>
+<main id="gate">
+  <div class="brand"><svg><use href="#monitor"/></svg>freedesktop</div>
+  <form id="join">
+    <h1>连接 Linux 桌面 <small>0.2.0</small></h1>
+    <label for="username">用户名</label>
+    <input id="username" required autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="32" enterkeyhint="next" placeholder="Linux 端的 ID" autofocus>
+    <label for="password">密码</label>
+    <input id="password" type="password" required autocomplete="current-password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" enterkeyhint="go" placeholder="6 位数字密码">
+    <button id="go" class="primary">连接桌面 <svg><use href="#arrow"/></svg></button>
+    <button type="button" id="cancel" hidden>取消连接</button>
+    <p id="status" role="status" aria-live="polite"></p>
+  </form>
+</main>
+<section id="room" hidden>
+  <header>
+    <strong><svg><use href="#monitor"/></svg> Linux</strong>
+    <div id="display" role="group" aria-label="切换显示器" hidden></div>
+    <select id="mode" aria-label="画质" title="画质">
+      <option value="auto">自动</option>
+      <option value="3">原生 · 最高 1440p</option>
+      <option value="2">清晰 · 1080p</option>
+      <option value="1">流畅 · 720p</option>
+      <option value="0">省流 · 540p</option>
+    </select>
+    <button id="zoom" aria-pressed="false" title="按视频原始像素查看">1:1</button>
+    <span id="route">连接中</span>
+    <button id="metrics" aria-expanded="false" aria-controls="panel" aria-label="连接详情"><svg><use href="#pulse"/></svg><span id="summary">连接详情</span></button>
+    <button id="full" aria-label="切换全屏" title="全屏"><svg><use href="#expand"/></svg></button>
+    <button id="bye" aria-label="断开连接" title="断开连接"><svg><use href="#power"/></svg><span>断开</span></button>
+  </header>
+  <div id="stage">
+    <div id="viewport"><video id="screen" autoplay muted playsinline disablepictureinpicture></video></div>
+    <div id="tip" role="status">等待画面</div>
+    <div id="mirrorHint" role="status" hidden></div>
+    <aside id="panel" hidden>
+      <div class="heading"><b>连接详情</b><button id="dismiss" aria-label="关闭详情">×</button></div>
+      <dl>
+        <dt>线路</dt><dd id="path">WebRTC</dd>
+        <dt>网络往返</dt><dd id="network">—</dd>
+        <dt>控制通道往返</dt><dd id="rtt">—</dd>
+        <dt>采集与编码</dt><dd id="encode">—</dd>
+        <dt>接收缓冲 / 解码</dt><dd id="decode">—</dd>
+        <dt>帧率 / 丢包</dt><dd id="loss">—</dd>
+        <dt>画面</dt><dd id="pixels">—</dd>
+      </dl>
+      <button id="probe">测量画面回显</button>
+      <p id="result" role="status">左上角会短暂闪烁。测量控制消息发出到视频标记显示的时间，不含软件响应。</p>
+    </aside>
+  </div>
+  <form id="composer" hidden>
+    <input id="typed" maxlength="128" placeholder="输入文字后发送" autocomplete="off" autocapitalize="off" aria-label="输入文字">
+    <button class="primary">发送</button><button id="hideKeys" type="button" aria-label="收起键盘">×</button>
+  </form>
+  <footer>
+    <button id="pan" aria-pressed="false" hidden>平移</button>
+    <button id="toggle" aria-pressed="true">暂停控制</button>
+    <button id="keys"><svg><use href="#keyboard"/></svg>键盘</button>
+    <button id="right" aria-pressed="false">右键</button>
+    <button data-key="Enter">回车</button><button data-key="Backspace">退格</button>
+    <button data-key="Escape">Esc</button><button data-key="Tab">Tab</button>
+    <button data-mod="ControlLeft" aria-pressed="false">Ctrl</button>
+    <button data-mod="AltLeft" aria-pressed="false">Alt</button>
+    <button data-mod="ShiftLeft" aria-pressed="false">Shift</button>
+    <button data-key="ArrowLeft">←</button><button data-key="ArrowUp">↑</button>
+    <button data-key="ArrowDown">↓</button><button data-key="ArrowRight">→</button>
+  </footer>
+</section>
 <script>
-'use strict';
-const utf=new TextEncoder(), dec=new TextDecoder();
-const hex=bytes=>Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
-const bin=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-async function transform(data,method){
-  const stream=new Blob([data]).stream().pipeThrough(new method("deflate"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-function cleanCode(value){
-  // Ignore terminal wrapping and invisible clipboard separators. Never infer
-  // missing key bytes, trim an extra suffix or change case inside the key.
-  return value.replace(/[\s\u200B-\u200F\u2060\uFEFF]/gu,'');
-}
-function inspectCode(pin){
-  const n=Array.from(pin).length;
-  if(!pin.startsWith('FD1-')){
-    if(/^[A-Za-z0-9_-]{43}$/.test(pin))return '可能是旧版连接码，或漏了开头。请从 Ubuntu 终端的 FD1- 开始重新复制整行。';
-    return '连接码应从 FD1- 开始。请只复制连接码这一行。';
-  }
-  if(/[^A-Za-z0-9_-]/.test(pin))return '含有无效字符。请只复制 FD1- 开头的一行，不要连同提示文字一起复制。';
-  if(n<47)return '还差 '+(47-n)+' 位。请从 FD1- 选到行尾，连同中间的短横线和下划线一起复制。';
-  if(n>47)return '多了 '+(n-47)+' 位。请只粘贴一个完整连接码。';
-  return '';
-}
-async function identity(code){
-  const pin=code.slice(4);
-  const bytes=bin(pin.replace(/-/g,'+').replace(/_/g,'/')+'=');
-  return sessionIdentity(bytes);
-}
-async function sessionIdentity(bytes){
-  const topic='freedesktop010'+hex(await crypto.subtle.digest("SHA-256",bytes)).slice(0,40);
-  const key=await crypto.subtle.importKey('raw',bytes,'AES-GCM',false,['encrypt','decrypt']);
-  return {key,topic,sid:hex(crypto.getRandomValues(new Uint8Array(16)))};
-}
-function validate(sdp,turn=false){
-  if(!turn&&/\btyp\s+relay\b/i.test(sdp))throw Error("检测到中继候选，已拒绝");
-  if(!sdp.includes('a=candidate:')||!sdp.includes('a=fingerprint:'))throw Error('缺少直连地址或证书指纹，请检查 WebRTC 权限和网络');
-}
-async function seal(id,sdp,turn=false){
-  validate(sdp,turn);
-  const iv=crypto.getRandomValues(new Uint8Array(12));
-  const body=JSON.stringify({t:Math.floor(Date.now()/1000),sid:id.sid,sdp});
-  const buf=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:utf.encode('offer')},id.key,await transform(utf.encode(body),CompressionStream));
-  const text=btoa(String.fromCharCode(...iv,...new Uint8Array(buf)));
-  if(text.length>4000)throw Error('连接信息过长，请减少闲置的网络适配器后重试');
-  return text;
-}
-async function unseal(id,data){
-  if(typeof data!=='string'||data.length>4000)return;
-  const raw=bin(data);
-  const buf=await crypto.subtle.decrypt({name:"AES-GCM",iv:raw.slice(0,12),additionalData:utf.encode('answer')},id.key,raw.slice(12));
-  const obj=JSON.parse(dec.decode(await transform(buf,DecompressionStream)));
-  if(obj.sid===id.sid && Math.abs(Date.now()/1000-obj.t)<90)return obj.sdp;
+'use strict'
+// Hosted rooms are registered with a host token. Public mailboxes also depend on the password.
+const utf8 = new TextEncoder()
+const text = new TextDecoder()
+const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('')
+const binary = str => Uint8Array.from(atob(str), c => c.charCodeAt(0))
+
+async function transform(bytes, Stream) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new Stream('deflate'))
+  return new Uint8Array(await new Response(stream).arrayBuffer())
 }
 
-async function exchange(s,id,text){
-  const base='https://ppng.io/',signal=s.cancel.signal;
-  const opts={signal,credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error'};
-  async function request(path,stage,extra={}){
-    let res;
-    try{res=await fetch(base+path,{...opts,...extra})}
-    catch(err){throw Error(stage+'失败。请检查浏览器能否访问 ppng.io。')}
-    if(!res.ok)throw Error(stage+'失败，HTTP '+res.status+'。请稍后重试。');
-    const reader=res.body.getReader(),decoder=new TextDecoder();
-    let result='';
-    for(;;){
-      const {value,done}=await reader.read();
-      if(done)return result+decoder.decode();
-      if(result.length+value.byteLength>8192){await reader.cancel();throw Error('配对服务响应过长')}
-      result+=decoder.decode(value,{stream:true});
-    }
-  }
-  $('err').textContent='正在等待 Ubuntu 接收配对请求…';
-  const receipt=await request(id.topic+'h','发送配对请求',{method:'POST',body:text});
-  if(!receipt.includes('Sent successfully'))throw Error('Ubuntu 未接收请求，请确认主机正在运行并核对新码。');
-  if(active!==s)throw Error('已取消');
-  $('err').textContent='Ubuntu 已接收请求，正在验证回复…';
-  const wire=await request('fd-reply-'+id.sid,'接收配对回复');
-  let sdp;
-  try{sdp=await unseal(id,wire)}catch{}
-  if(!sdp)throw Error('回复验证未通过，请重新连接并检查双方系统时间。');
-  validate(sdp);return sdp;
+async function seal(id, sdp) {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const data = JSON.stringify({ sid: id.sid, t: Math.floor(Date.now() / 1000), data: sdp })
+  const cipher = await crypto.subtle.encrypt({
+    name: 'AES-GCM', iv, additionalData: utf8.encode('offer')
+  }, id.key, await transform(utf8.encode(data), CompressionStream))
+  return btoa(String.fromCharCode(...iv, ...new Uint8Array(cipher)))
 }
 
-const $=id=>document.getElementById(id), canvas=$('screen');
-let active=null, live=false, right=false, finger=null, painted=false, flashTimer;
-const codeInput=$('pin');
-const embeddedPair=document.querySelector('meta[name="freedesktop-pair"]').content;
-const storageKey='freedesktop-pair-v1';
-let devicePair='',failures=0,blockedUntil=0,autoSubmit;
-function parsePair(s){
-  if(!/^FDP1\.[A-Za-z0-9+/]{102}==$/.test(s))throw Error('请选择专属的 freedesktop-windows.html 配对文件。');
-  return s;
-}
-function setDevice(record,saved=false){
-  clearTimeout(autoSubmit);
-  devicePair=record;
-  $('options').hidden=!!record;
-  $('localPair').hidden=!!embeddedPair;
-  $('download').hidden=!!embeddedPair;
-  if(record){
-    $('policy').value='auto';
-    $('turnURL').value=$('turnUser').value=$('turnPass').value='';
-    codeInput.maxLength=6;
-    codeInput.focus();
-  }else codeInput.removeAttribute('maxlength');
-  codeInput.value='';
-  codeInput.classList.toggle('numeric',!!record);
-  codeInput.inputMode=record?'numeric':'text';
-  $('pinTitle').textContent=record?'6 位 PIN':'或用 Ubuntu 连接码';
-  codeInput.placeholder=record?'输入 6 位数字':'粘贴 FD1- 开头的完整连接码';
-  $('pairState').textContent=record?'已选择专属 Ubuntu 设备':'首次使用固定 PIN';
-  $('forgetDevice').hidden=!record||!!embeddedPair;
-  $('chooseDevice').hidden=!!record;
-  $('keepLabel').hidden=!record||saved||!!embeddedPair;
-  $('keepPair').checked=false;
-  $('codeHelp').firstElementChild.textContent=record?'填完自动连接，前台可直接操作':'选中整行，按 Ctrl+Shift+C 复制';
-  showCount();
-}
-async function unlockPair(value){
-  if(Date.now()<blockedUntil)throw Error('PIN 错误次数过多，请稍后再试。');
-  const payload=bin(parsePair(devicePair).slice(5));
-  const secret=await crypto.subtle.importKey('raw',utf.encode(value),'PBKDF2',false,['deriveKey']);
-  const wrap=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',
-      salt:payload.slice(0,16),iterations:600000},secret,{name:'AES-GCM',length:256},false,['decrypt']);
-  let plain;
-  try{
-    plain=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:payload.slice(16,28),
-        additionalData:utf.encode('freedesktop/pair/v1')},wrap,payload.slice(28)));
-  }catch{
-    if(++failures>=5){
-      failures=0;blockedUntil=Date.now()+30000;
-      throw Error('PIN 连续错误，请 30 秒后重试。');
-    }
-    throw Error('PIN 不正确或配对文件损坏，尚未连接。');
+async function unseal(id, wire, direction) {
+  const raw = binary(wire)
+  const plain = await crypto.subtle.decrypt({
+    name: 'AES-GCM', iv: raw.slice(0, 12), additionalData: utf8.encode(direction)
+  }, id.key, raw.slice(12))
+  const obj = JSON.parse(text.decode(await transform(plain, DecompressionStream)))
+  if (obj.sid !== id.sid || !(Math.abs(Date.now() / 1000 - obj.t) < 90)) {
+    throw Error('会话已过期，请检查两端时间并重连。')
   }
-  failures=0;
-  try{
-    const id=await sessionIdentity(plain);
-    if($('keepPair').checked&&!embeddedPair){
-      try{localStorage.setItem(storageKey,devicePair);$('keepLabel').hidden=true}
-      catch{$('keepPair').checked=false}
+  return obj.data
+}
+
+async function request(url, signal, body) {
+  const response = await fetch(url, {
+    method: body ? 'POST' : 'GET', body, signal,
+    credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer'
+  })
+  if (!response.ok) {
+    if ([404, 409].includes(response.status)) {
+      const err = Error('未找到空闲主机，请检查用户名和 Linux 共享状态。')
+      err.offline = true
+      throw err
     }
-    return id;
-  }finally{plain.fill(0)}
-}
-$('chooseDevice').onclick=()=>{if(!active)$('importPair').click()};
-$('importPair').onchange=async()=>{
-  const file=$('importPair').files[0];$('importPair').value='';
-  if(!file||active)return;
-  try{
-    if(file.size>200000)throw Error('请只选择 Windows 配对文件。');
-    // Treat this as inert text. Never render or evaluate the supplied HTML.
-    const match=(await file.text()).match(/<meta name="freedesktop-pair" content="([^"]+)">/);
-    if(active)return;
-    setDevice(parsePair(match?.[1]||''));
-    codeInput.focus();
-  }catch(e){$('err').textContent=e.message}
-};
-$('forgetDevice').onclick=()=>{
-  if(active)return;
-  try{localStorage.removeItem(storageKey)}catch{}
-  setDevice('');
-};
-if(embeddedPair)setDevice(parsePair(embeddedPair));
-else{
-  try{const saved=localStorage.getItem(storageKey);if(saved)setDevice(parsePair(saved),true)}catch{}
-}
-function showCount(){
-  const value=cleanCode(codeInput.value),n=Array.from(value).length;
-  const ok=devicePair?/^[0-9]{6}$/.test(value):!inspectCode(value);
-  const counter=$('codeCount');
-  const size=devicePair?6:47;
-  counter.textContent=ok&&!devicePair?'格式正确 · 47 / 47 位':n+' / '+size+' 位';
-  counter.className=ok?'ready':n>=size?'bad':'';
-  codeInput.removeAttribute('aria-invalid');
-  if(!active)$('err').textContent='';
-}
-function onInput(){
-  clearTimeout(autoSubmit);
-  showCount();
-  if(devicePair && !active && /^[0-9]{6}$/.test(codeInput.value)){
-    autoSubmit=setTimeout(()=>{
-      if(devicePair&&!active&&!document.hidden&&codeInput.value.length===6)$('connect').requestSubmit();
-    },200);
+    throw Error('信令服务返回 HTTP ' + response.status)
+  }
+  const reader = response.body.getReader()
+  let result = ''
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) return result
+    if (result.length + value.byteLength > 98304) {
+      await reader.cancel()
+      throw Error('信令响应过长。')
+    }
+    result += text.decode(value)
   }
 }
-codeInput.addEventListener('input',onInput);
-codeInput.addEventListener('paste',event=>{
-  const value=cleanCode(event.clipboardData?.getData('text/plain')||'');
-  if(!value)return;
-  event.preventDefault();
-  // Pasting a new code replaces an incomplete attempt, including on mobile.
-  if(devicePair||value.startsWith('FD1-'))codeInput.value=value;
-  else codeInput.setRangeText(value,codeInput.selectionStart,codeInput.selectionEnd,'end');
-  onInput();
-});
-window.addEventListener('pagehide',()=>{codeInput.value='';showCount()});
-const send=data=>{if(active?.channel?.readyState==='open')active.channel.send(JSON.stringify(data))};
-const note=msg=>{clearTimeout(flashTimer);$('tip').textContent=msg;$('tip').hidden=false;flashTimer=setTimeout(()=>$('tip').hidden=true,2600)};
-function setControl(value){
-  live=value;finger=null;right=false;$('rc').classList.remove('on');
-  $('stage').classList.toggle('live',value);$('toggle').textContent=value?'暂停控制':'开始控制';
-  send(['enable',value]);
-}
-function release(){if(live)send(['release']);finger=null}
-function permitted(){if(!live)note('请先开启控制');return live}
-function fit(){
-  const w=canvas.videoWidth,h=canvas.videoHeight;if(!w||!h)return;
-  const stage=$('stage'),ratio=Math.min(stage.clientWidth/w,stage.clientHeight/h);
-  canvas.style.width=Math.floor(w*ratio)+'px';canvas.style.height=Math.floor(h*ratio)+'px';
-}
-new ResizeObserver(fit).observe($('stage'));
-canvas.onresize=fit;
-canvas.onloadeddata=()=>{painted=true;fit()};
-function finish(s,reason){
-  if(!s||s!==active)return;
-  if(!s.relay)release();active=null;setControl(false);s.stopRelay?.();
-  clearTimeout(s.deadline);clearInterval(s.timer);s.cancel.abort();s.pc?.close();
-  canvas.srcObject=null;painted=false;
-  $('room').hidden=true;$('gate').hidden=false;$('go').disabled=false;$('go').textContent='连接桌面';
-  codeInput.disabled=false;codeInput.focus();
-  $('err').textContent=reason;
-  if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
-}
-async function measure(s){
-  const now=performance.now();
-  if(now-s.last>14000)return finish(s,'心跳超时，连接已关闭');
-  if(!painted&&now-s.opened>12000)return finish(s,'未收到图像，请检查 Ubuntu 的 Xorg 会话与编码器');
-  send(['ping',Math.round(now)]);
-  const stats=await s.pc.getStats();
-  if(s!==active)return;
-  for(const st of stats.values()){
-    if(st.type==='transport'&&st.selectedCandidatePairId){
-      const pair=stats.get(st.selectedCandidatePairId);
-      const a=stats.get(pair?.localCandidateId),b=stats.get(pair?.remoteCandidateId);
-      const relay=[a,b].some(x=>x?.candidateType==='relay');
-      if(relay&&!s.usedTurnServer)return finish(s,'拒绝未经允许的中继');
-      if(Number.isFinite(pair?.currentRoundTripTime))s.network=Math.round(pair.currentRoundTripTime*1000);
-      const ip=b?.address||a?.address||'';
-      const ver=ip.includes(':')?'IPv6':/^[\d.]+$/.test(ip)?'IPv4':'';
-      $('route').textContent=(relay?'TURN 中继 ':'直连 ')+ver+' · '+(a?.candidateType||'?')+' ↔ '+(b?.candidateType||'?');
-    }
-    if(st.type==='inbound-rtp'&&st.kind==='video'){
-      const loss=Math.round(1000*st.packetsLost/Math.max(1,st.packetsReceived+st.packetsLost))/10;
-      const prev=s.previous;
-      function interval(total,count){
-        if(!prev||st[count]<=prev[count]||!Number.isFinite(st[total]-prev[total]))return '–';
-        return Math.round(1000*(st[total]-prev[total])/(st[count]-prev[count]));
+
+async function roundTrip(id, signal, kind, body = '') {
+  const wire = kind + id.sid + body
+  if (id.hosted) {
+    // Each response completes a poll. Give the host time to open its next one.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await request('/api/offer/' + id.room, signal, wire)
+        return JSON.parse(response).answer
+      } catch (error) {
+        if (signal.aborted || !error.offline || attempt >= 5) throw error
+        await new Promise(resolve => setTimeout(resolve, 80 * (attempt + 1)))
       }
-      const jitter=interval('jitterBufferDelay','jitterBufferEmittedCount');
-      const decode=interval('totalDecodeTime','framesDecoded');
-      if(prev&&st.framesDecoded===prev.framesDecoded&&st.packetsReceived>prev.packetsReceived)send(['keyframe']);
-      s.previous=st;
-      $('stats').textContent='网络 '+(s.network??'–')+' ms · 键鼠往返 '+(s.rtt??'–')+' ms · '+(st.framesPerSecond??'–')+' fps · '+canvas.videoWidth+'×'+canvas.videoHeight+' · 丢包 '+loss+'% · 采集编码 '+(s.cost??'–')+' ms · 缓冲 '+jitter+' ms · 解码 '+decode+' ms';
     }
   }
+  const pipe = 'https://ppng.io/fd-remote2-'
+  const receipt = await request(pipe + id.room, signal, wire)
+  if (!receipt.includes('Sent successfully')) throw Error('请检查用户名和主机状态。')
+  return request(pipe + kind + '-' + id.sid, signal)
 }
 
-// One-use per-direction AES-GCM keys arrive only inside the sealed answer.
-function nonce(i){
-  const b=new Uint8Array(12);new DataView(b.buffer).setBigUint64(4,BigInt(i));return b;
+async function findRoom(username, password) {
+  const name = utf8.encode('freedesktop/v2/' + username.toLowerCase())
+  const hosted = document.documentElement.dataset.signaling === 'hosted'
+  let room
+  if (hosted) {
+    room = hex(await crypto.subtle.digest('SHA-256', name)).slice(0, 40)
+  } else {
+    const secret = await crypto.subtle.importKey('raw', utf8.encode(password), 'PBKDF2', false, ['deriveBits'])
+    room = hex(await crypto.subtle.deriveBits({
+      name: 'PBKDF2', salt: name, iterations: 600000, hash: 'SHA-256'
+    }, secret, 160))
+  }
+  return { hosted, room }
 }
-async function relayStream(s){
-  const keys=s.keys;s.keys=null;
-  const ctrl=keys.slice(0,32),vid=keys.slice(32);
-  const endpoint=async k=>'https://ppng.io/fdr-'+hex(await crypto.subtle.digest('SHA-256',k));
-  const aes=async k=>crypto.subtle.importKey('raw',k,'AES-GCM',false,['encrypt','decrypt']);
-  const [cKey,vKey,cURL,vURL]=await Promise.all([aes(ctrl),aes(vid),endpoint(ctrl),endpoint(vid)]);
-  if(active!==s)return;
-  if(!window.VideoDecoder||!window.EncodedVideoChunk)throw Error('加密中继需要支持 WebCodecs 的新版 Chrome 或 Edge');
-  const opts={credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:s.cancel.signal};
-  const surface=document.createElement('canvas'),ctx=surface.getContext('2d',{alpha:false});
-  let sender,count=0,received=0,frames=0,prev=performance.now(),pending=0,tail=Promise.resolve();
-  const input=new ReadableStream({start(c){sender=c}}, {highWaterMark:256});
-  function fail(reason){if(s===active)finish(s,reason)}
-  s.channel={readyState:'open',send(msg){
-    if(++pending>128||sender.desiredSize < -128){fail('中继上行阻塞，已断开');return}
-    const seq=count++;
-    tail=tail.then(async()=>{
-      const buf=await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce(seq),additionalData:utf.encode('controls')},cKey,utf.encode(msg));
-      if(active!==s)return;
-      const packet=new Uint8Array(buf.byteLength+4);
-      new DataView(packet.buffer).setUint32(0,buf.byteLength);
-      packet.set(new Uint8Array(buf),4);sender.enqueue(packet);pending--;
-    }).catch(()=>fail('无法写入加密控制通道'));
-  }};
-  s.stopRelay=()=>{
-    s.channel.readyState='closed';
-    try{sender.close()}catch{}
-    try{s.decoder?.close()}catch{}
-    s.stream?.getTracks().forEach(track=>track.stop());
-  };
-  s.decoder=new VideoDecoder({
-    error:()=>fail('H.264 中继解码失败，请使用新版 Chrome 或 Edge'),
-    output:frame=>{
-      try{
-        if(active!==s)return;
-        if(surface.width!==frame.displayWidth||surface.height!==frame.displayHeight){
-          surface.width=frame.displayWidth;surface.height=frame.displayHeight;
-        }
-        ctx.drawImage(frame,0,0);
-        frames++;s.last=performance.now();
-        send(['ack',Math.round(frame.timestamp/33333)]);
-        if(!s.opened){
-          clearTimeout(s.deadline);
-          s.opened=s.last;
-          s.stream=surface.captureStream(30);canvas.srcObject=s.stream;
-          $('gate').hidden=true;$('room').hidden=false;$('mode').value='0';
-          $('name').textContent=s.name;$('route').textContent='应急加密中继 · ppng.io';$('stats').textContent='';
-          setControl(!!devicePair&&!document.hidden&&document.hasFocus());fit();note(live?'已切换到中继 · 可操作':'已切换到中继 · 仅观看');
-        }
-      }finally{frame.close()}
+
+class LoginExpired extends Error {}
+
+async function login(username, password, signal, resume) {
+  const { hosted, room } = resume || await findRoom(username, password)
+  const id = { hosted, room, sid: hex(crypto.getRandomValues(new Uint8Array(16))) }
+  const hello = await roundTrip(id, signal, 'H')
+  if (hello === 'B') throw new LoginExpired('尝试过于频繁，请一分钟后重试。')
+  if (!hello.startsWith('P')) throw Error('主机未就绪。')
+  const bytes = binary(hello.slice(1))
+  id.hostKey = hex(await crypto.subtle.digest('SHA-256', bytes.slice(16)))
+  if (resume && resume.hostKey !== id.hostKey) {
+    throw new LoginExpired('主机已重新启动共享，请重新登录。')
+  }
+  const publicKey = await crypto.subtle.importKey('spki', bytes.slice(16),
+    { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt'])
+  const payload = new Uint8Array(resume ? 80 : 54)
+  payload.set(bytes.slice(0, 16))
+  payload.set(resume ? binary(resume.ticket) : utf8.encode(password), 16)
+  crypto.getRandomValues(payload.subarray(-32))
+  id.key = await crypto.subtle.importKey('raw', payload.subarray(-32), 'AES-GCM', false, ['encrypt', 'decrypt'])
+  const box = await crypto.subtle.encrypt({ name: 'RSA-OAEP', label: utf8.encode(id.sid) }, publicKey, payload)
+  payload.fill(0)
+  const result = await roundTrip(id, signal, 'L', btoa(String.fromCharCode(...new Uint8Array(box))))
+  if (result === 'B') throw Error('密码错误次数过多，请一分钟后重试。')
+  if (!result.startsWith('A')) throw new LoginExpired(resume ? '连接已失效，请重新登录。' : '密码错误或登录已过期。')
+  id.ice = await unseal(id, result.slice(1), 'ice')
+  return id
+}
+
+async function exchange(id, signal, sdp) {
+  const answer = await roundTrip(id, signal, 'O', await seal(id, sdp))
+  if (!answer.startsWith('S')) throw Error('会话已过期，请重新连接。')
+  return unseal(id, answer.slice(1), 'answer')
+}
+
+function gather(pc, signal, timeout) {
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer)
+      pc.removeEventListener('icegatheringstatechange', check)
+      signal.removeEventListener('abort', finish)
+      resolve()
     }
-  });
-  s.decoder.configure({codec:'avc1.42E01F',optimizeForLatency:true});
-  fetch(cURL,{...opts,method:'POST',body:input,duplex:'half'})
-    .then(()=>fail('中继控制通道已关闭'))
-    .catch(()=>fail('中继上行失败。请用新版 Chrome 或 Edge，确认网络支持 HTTPS 流式上传。'));
-  send(['hello',2]);send(['ping',Math.round(performance.now())]);
-  s.timer=setInterval(()=>{
-    const now=performance.now();
-    if(s.opened&&now-s.last>10000)return fail('中继画面超时，已停止控制');
-    send(['ping',Math.round(now)]);
-    if(s.opened){
-      $('name').textContent=s.name;
-      $('route').textContent='应急加密中继 · ppng.io'+(s.rtt>200?' · 高延迟':'');
-      $('stats').textContent=(s.rtt??'–')+' ms 控制到回帧 · '+Math.round(frames*1000/(now-prev))+' fps · '+surface.width+'×'+surface.height+' · 采集编码 '+s.cost+' ms';
+    const check = () => { if (pc.iceGatheringState === 'complete' || signal.aborted) finish() }
+    const timer = setTimeout(finish, timeout)
+    signal.addEventListener('abort', finish)
+    pc.addEventListener('icegatheringstatechange', check)
+    check()
+  })
+}
+
+// Some receivers list level 3.1 as the default even when the decoder
+// supports larger frames. Signal only capabilities confirmed by the browser.
+async function decoderLevel() {
+  for (const [level, width, height, framerate, bitrate] of [
+    ['32', 2560, 1440, 30, 18000000], ['2a', 1920, 1080, 60, 12000000],
+    ['28', 1920, 1080, 30, 12000000], ['20', 1280, 720, 60, 6000000]
+  ]) {
+    try {
+      const contentType = 'video/H264;profile-level-id=42e0' + level + ';packetization-mode=1'
+      const info = await navigator.mediaCapabilities.decodingInfo({
+        type: 'webrtc', video: { contentType, width, height, framerate, bitrate }
+      })
+      if (info.supported) return level
+    } catch {
+      if (video.canPlayType('video/mp4; codecs="avc1.42E0' + level + '"')) return level
     }
-    frames=0;prev=now;
-  },1000);
-  const res=await fetch(vURL,opts);
-  if(!res.ok)throw Error('中继视频请求失败 HTTP '+res.status);
-  const reader=res.body.getReader();let bytes=new Uint8Array(0);
-  async function take(n){
-    const out=new Uint8Array(n);let offset=0;
-    while(offset<n){
-      if(!bytes.length){
-        const {done,value}=await reader.read();
-        if(done)throw Error('中继视频通道已关闭');
-        bytes=value;
+  }
+  return '1f'
+}
+
+function offerWithLevel(sdp, level) {
+  return sdp.replace(/^a=fmtp:\d+ [^\r\n]+/gm, line => {
+    const match = line.match(/profile-level-id=42([0-9a-f]{2})([0-9a-f]{2})/i)
+    if (!match || !line.includes('level-asymmetry-allowed=1') || line.includes('max-recv-level=') ||
+        parseInt(match[2], 16) >= parseInt(level, 16)) return line
+    return line + ';max-recv-level=' + match[1] + level
+  })
+}
+
+async function connect(s, username, password) {
+  const signal = s.cancel.signal
+  let failure = 'WebRTC 连接失败，请重试。'
+  if (!window.isSecureContext || !window.RTCPeerConnection || !window.CompressionStream || !window.DecompressionStream) {
+    throw Error('请用新版 Chrome、Edge 或 Safari 在 HTTPS 下打开。')
+  }
+  const [id, level] = await Promise.all([login(username, password, signal, s.resume), decoderLevel()])
+  const { hosted, room, hostKey } = id
+  const servers = [{ urls: 'stun:stun.cloudflare.com:3478' }, ...id.ice]
+  if (signal.aborted) return
+  const viewer = markViewer(s)
+  const pc = s.pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle' })
+  const tr = pc.addTransceiver('video', { direction: 'recvonly' })
+  const codecs = RTCRtpReceiver.getCapabilities?.('video')?.codecs
+  if (codecs && tr.setCodecPreferences) {
+    const h264 = codecs.filter(c => c.mimeType.toLowerCase() === 'video/h264' && /packetization-mode=1/.test(c.sdpFmtpLine))
+    if (!h264.length) throw Error('当前浏览器未启用 H.264 视频。')
+    tr.setCodecPreferences([...h264, ...codecs.filter(c => c.mimeType.toLowerCase() === 'video/rtx')])
+  }
+  pc.ontrack = event => {
+    if (signal.aborted) return
+    for (const property of ['jitterBufferTarget', 'playoutDelayHint']) {
+      if (property in event.receiver) {
+        try { event.receiver[property] = 0 } catch {}
       }
-      const len=Math.min(n-offset,bytes.length);
-      out.set(bytes.subarray(0,len),offset);bytes=bytes.subarray(len);offset+=len;
     }
-    return out;
+    video.srcObject = new MediaStream([event.track])
+    video.play().catch(() => { if (!signal.aborted) note('点按画面播放') })
   }
-  while(active===s){
-    const len=new DataView((await take(4)).buffer).getUint32(0);
-    if(len<18||len>2097152)throw Error('中继帧长度异常');
-    const seq=received++;
-    const buf=await crypto.subtle.decrypt({name:'AES-GCM',iv:nonce(seq),additionalData:utf.encode('video')},vKey,await take(len));
-    if(active!==s)return;
-    const n=new DataView(buf).getUint16(0);
-    const [t,name,cost,key]=JSON.parse(dec.decode(new Uint8Array(buf,2,n)));
-    if(t)s.rtt=Math.max(0,Math.round(performance.now()-t));
-    s.name=name;s.cost=cost;
-    s.decoder.decode(new EncodedVideoChunk({type:key?'key':'delta',timestamp:seq*33333,data:new Uint8Array(buf,2+n)}));
+  pc.onconnectionstatechange = () => {
+    if (signal.aborted) return
+    if (pc.connectionState === 'failed') reconnect(s, failure)
+    if (s.opened && pc.connectionState === 'disconnected') holdInput(s)
+    if (s.opened && pc.connectionState === 'connected') heartbeat(s)
   }
-}
-function retire(s){
-  clearTimeout(s.deadline);
-  if(s.pc)s.pc.ontrack=s.pc.onconnectionstatechange=null;
-  if(s.channel)s.channel.onclose=s.channel.onopen=s.channel.onmessage=null;
-  s.pc?.close();
-  canvas.srcObject=null;painted=false;
-}
-function switchRoute(s){
-  if(s!==active||s.opened||s.relay||!s.failure)return;
-  retire(s);
-  if(s.retry){
-    const last=s.id;
-    s.id={...last,sid:hex(crypto.getRandomValues(new Uint8Array(16)))};
-    s.retry=false;s.failure=null;
-    startPeer(s,last.sid).catch(e=>finish(s,e.message));
-    return;
-  }
-  if(!s.keys)return finish(s,s.failure);
-  s.relay=true;
-  $('err').textContent='WebRTC 未连通，正在连接应急中继。此线路可能延迟较高。';
-  s.deadline=setTimeout(()=>finish(s,'中继超时，请检查 ppng.io 和浏览器流式上传支持。'),28000);
-  relayStream(s).catch(e=>finish(s,e.message==='Failed to fetch'?'中继连接失败，请检查网络。':e.message));
-}
-async function startPeer(s,previous){
-  const id=s.id;
-  const turn=!!(previous && s.keys && s.turn);
-  const servers=[{urls:previous?'stun:stun.l.google.com:19302':'stun:stun.cloudflare.com:3478'}];
-  if(turn)servers.push(s.turn);
-  s.usedTurnServer=turn;
-  $('err').textContent=previous?(turn?'首次直连失败。正在重试直连并检查指定 TURN…':'首次直连未成功，正在更换端口和探测服务重试…'):'收集可用的直连地址…';
-  s.deadline=setTimeout(()=>finish(s,'未收到主机响应。请核对连接码、两端时间和 ppng.io 可达性。'),36000);
-  const pc=s.pc=new RTCPeerConnection({iceServers:servers,bundlePolicy:'max-bundle'});
-  const tr=pc.addTransceiver('video',{direction:'recvonly'});
-  const codecs=RTCRtpReceiver.getCapabilities('video').codecs.filter(c=>c.mimeType.toLowerCase()==='video/h264'&&/packetization-mode=1/.test(c.sdpFmtpLine));
-  if(!codecs.length)throw Error('当前浏览器不支持 H.264 WebRTC，请改用新版 Edge 或 Chrome');
-  tr.setCodecPreferences(codecs);
-  pc.ontrack=e=>{
-    if(active!==s||s.pc!==pc||s.relay)return;
-    try{if('jitterBufferTarget' in e.receiver)e.receiver.jitterBufferTarget=0}catch{}
-    canvas.srcObject=new MediaStream([e.track]);
-  };
-  const ch=s.channel=pc.createDataChannel('controls');
-  ch.onopen=()=>{
-    if(active!==s||s.pc!==pc||s.relay)return;
-    clearTimeout(s.deadline);s.keys=s.id=s.turn=null;
-    s.opened=s.last=performance.now();
-    $('gate').hidden=true;$('room').hidden=false;$('name').textContent="Ubuntu";$('route').textContent=turn?'检查线路':'直连';$('stats').textContent='';
-    setControl(!!devicePair&&!document.hidden&&document.hasFocus());send(['mode',+$('mode').value]);fit();note(live?'已连接 · 可操作':'已连接 · 仅观看');
-    s.timer=setInterval(()=>measure(s),1000);measure(s);
-  };
-  ch.onmessage=e=>{
-    if(active!==s||s.pc!==pc)return;
-    const [type,t,name,cost]=JSON.parse(e.data);
-    if(type==='pong'){s.last=performance.now();s.rtt=Math.max(0,Math.round(s.last-t));s.cost=cost;$('name').textContent=name}
-  };
-  ch.onclose=()=>{if(s.pc!==pc)return;if(s.opened)finish(s,'连接已断开');else switchRoute(s)};
-  pc.onconnectionstatechange=()=>{if(s.pc===pc&&pc.connectionState==='failed'){if(s.opened)finish(s,'WebRTC 已断开');else switchRoute(s)}};
-  await pc.setLocalDescription(await pc.createOffer());
-  await new Promise(resolve=>{
-    const timer=setTimeout(resolve,turn?6500:4200);
-    const check=()=>{if(pc.iceGatheringState==='complete'){clearTimeout(timer);resolve()}};
-    pc.onicegatheringstatechange=check;check();
-  });
-  if(active!==s||s.pc!==pc)return;
-  const suffix=previous?'a=x-fd-repeat:'+previous+'\r\n':'a=x-fd-retry:1\r\n'+(s.allow?'a=x-fd-fallback:2\r\n':'');
-  const offer=pc.localDescription.sdp+suffix;
-  const wire=await seal(id,offer,turn);
-  let reply=await exchange(s,id,wire);
-  if(active!==s||s.pc!==pc)return;
-  const extra=reply.match(/a=x-fd-session:([A-Za-z0-9+/=]+)\r\n$/);
-  if(extra){
-    reply=reply.slice(0,extra.index);
-    if(s.allow){
-      s.keys=bin(extra[1]);
-      if(s.keys.length!==64)throw Error('中继参数不完整');
+  const channel = s.channel = pc.createDataChannel('controls')
+  s.motion = pc.createDataChannel('motion', { ordered: false, maxRetransmits: 0 })
+  channel.onopen = () => opened(s)
+  channel.onclose = () => reconnect(s, '对端已断开。')
+  channel.onmessage = s.motion.onmessage = event => {
+    if (signal.aborted) return
+    const data = JSON.parse(event.data)
+    if (data[0] === 'resume') {
+      s.resume = { hosted, room, hostKey, ticket: data[1] }
+    } else if (data[0] === 'displays') {
+      displays(s, data[1], data[2])
+    } else if (data[0] === 'beat') {
+      heartbeat(s)
+    } else {
+      receiveHeartbeat(s, data)
     }
   }
-  const retry='a=x-fd-retry:1\r\n';
-  s.retry=!previous&&reply.endsWith(retry);
-  if(s.retry)reply=reply.slice(0,-retry.length);
-  const mapped=v=>new Set(v.split('\r\n').filter(l=>l.startsWith('a=candidate:')&&l.includes(' typ srflx')).map(l=>l.split(' ').slice(4,6).join(' '))).size;
-  const diag='公网映射 · 本机 '+mapped(offer)+' / 对端 '+mapped(reply);
-  s.failure='配对成功，'+(previous?'两次':'')+'直连未建立。'+diag+'。请核实双方网络是否允许 UDP。';
-  if(s.allow&&!s.keys)s.failure+=' Ubuntu 端未启用备用中继。';
-  $('err').textContent=(previous?'第二次尝试':'已配对，先尝试直连')+'。'+diag+(turn?(/ typ relay /.test(offer)?' · 已获得 TURN 地址':' · 指定 TURN 未返回可用地址'):'');
-  clearTimeout(s.deadline);
-  s.deadline=setTimeout(()=>switchRoute(s),s.retry?4800:s.keys?7600:18000);
-  try{await pc.setRemoteDescription({type:'answer',sdp:reply})}
-  catch(err){if(active===s&&s.pc===pc&&!s.relay)throw err}
+
+  status(servers.length > 1 ? '正在探测直连和 TURN 线路…' : '正在探测直连线路…')
+  await pc.setLocalDescription(await pc.createOffer())
+  await gather(pc, signal, servers.length > 1 ? 5500 : 3000)
+  if (signal.aborted) return
+  const offer = offerWithLevel(pc.localDescription.sdp, level) + viewer
+  if (!offer.includes('a=candidate:')) throw Error('未找到可用网络地址，请检查 WebRTC 设置。')
+  status('正在等待 Linux 响应…')
+  const answer = await exchange(id, signal, offer)
+  if (signal.aborted) return
+  const relay = / typ relay /.test(offer + answer)
+  failure = relay ? 'WebRTC 连接失败，请检查 TURN 端口和网络。' :
+    '直连失败。跨运营商或受限网络请在 Linux 端配置带 TURN 的公网服务。'
+  status(relay ? '正在选择 WebRTC 线路…' : '正在建立 WebRTC 直连…')
+  clearTimeout(s.deadline)
+  s.deadline = setTimeout(() => reconnect(s, failure), 16000)
+  await pc.setRemoteDescription({ type: 'answer', sdp: answer })
 }
 
-$('connect').onsubmit=async e=>{
-  e.preventDefault();clearTimeout(autoSubmit);if(active)return;
-  const value=cleanCode(codeInput.value);
-  const problem=devicePair?(/^[0-9]{6}$/.test(value)?'':'请输入 6 位数字 PIN。'):inspectCode(value);
-  if(problem){
-    showCount();
-    $('err').textContent=problem;
-    codeInput.setAttribute('aria-invalid','true');
-    codeInput.focus();codeInput.select();
-    return;
-  }
-  const s=active={cancel:new AbortController(),allow:$('policy').value==='auto'};
-  $('go').disabled=true;$('go').textContent='正在连接…';
-  try{
-    if(!crypto.subtle||!window.RTCPeerConnection||!window.CompressionStream)throw Error('请用新版 Edge 或 Chrome 打开');
-    const uri=$('turnURL').value.trim();
-    if(s.allow&&uri){
-      if(!/^turns?:[a-z0-9.-]+:\d{1,5}(\?transport=(tcp|udp))?$/i.test(uri)||!$('turnUser').value||!$('turnPass').value)throw Error('请填写有效的 TURN 地址、用户名及临时密码，或清空地址使用默认线路。');
-      s.turn={urls:uri,username:$('turnUser').value,credential:$('turnPass').value};
+// Keep motion expendable. Ordered clicks carry absolute positions even if every
+// move in a drag is dropped. A sequence number fences off pre-release moves.
+function bindInput(s) {
+  const signal = s.cancel.signal
+  const on = (element, name, handler) => element.addEventListener(name, handler, { signal })
+  const fingers = new Map()
+  const modifiers = [...document.querySelectorAll('[data-mod]')]
+  const viewport = $('viewport')
+  let panStart = null
+  let enabled = false, right = false, seq = 0, dragging = false, scrolling = false
+  let start = null, lastMove = 0, scroll = 0
+
+  function point(event, action, button = 0, reliable = false) {
+    const rect = video.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const x = (event.clientX - rect.left) / rect.width
+    const y = (event.clientY - rect.top) / rect.height
+    const move = action === 'move' && !reliable
+    if (move) {
+      const now = performance.now()
+      if (now - lastMove < 7) return
+      lastMove = now
     }
-    $('turnPass').value='';
-    codeInput.disabled=true;codeInput.value='';showCount();
-    s.id=devicePair?await unlockPair(value):await identity(value);
-    if(active===s)await startPeer(s,null);
-  }catch(err){finish(s,err.message==='Failed to fetch'?'配对连接已中断，请检查网络。':err.message)}
-};
+    send(s, ['mouse', x, y, action, button, ++seq], move)
+  }
 
+  function setRight(value) {
+    right = value
+    $('right').setAttribute('aria-pressed', String(value))
+  }
+  function release() {
+    if (enabled) send(s, ['release', ++seq])
+    panStart = null
+    fingers.clear()
+    dragging = scrolling = false
+    start = null
+    setRight(false)
+    for (const key of modifiers) key.setAttribute('aria-pressed', 'false')
+  }
+  function control(value) {
+    s.wantsControl = value
+    release()
+    enabled = value && !s.holding && !document.hidden
+    value = enabled
+    send(s, ['enable', value, ++seq])
+    $('toggle').setAttribute('aria-pressed', String(value))
+    $('toggle').textContent = value ? '暂停控制' : '恢复控制'
+    $('stage').classList.toggle('live', value)
+    if (!value) $('composer').hidden = true
+  }
+  function ready() {
+    if (s.pendingDisplay != null) return false
+    if (s.panning) {
+      note('请先结束平移')
+      return false
+    }
+    if (!enabled) note('请先恢复控制')
+    else if (video.paused) video.play().catch(() => note('浏览器未允许播放'))
+    return enabled && video.readyState >= 2 && !video.paused
+  }
+  function tap(key) {
+    send(s, ['key', key, true])
+    send(s, ['key', key, false])
+  }
 
-$('policy').onchange=()=>{$('advanced').hidden=$('policy').value!=='auto'};
-$('bye').onclick=()=>finish(active,'已断开');
+  on(video, 'contextmenu', e => e.preventDefault())
+  on(video, 'pointerdown', e => {
+    e.preventDefault()
+    if (s.panning) {
+      if (!panStart) {
+        video.setPointerCapture(e.pointerId)
+        panStart = { id: e.pointerId, x: viewport.scrollLeft + e.clientX, y: viewport.scrollTop + e.clientY }
+      }
+      return
+    }
+    if (!ready() || e.button > 2) return
+    document.activeElement?.blur()
+    video.setPointerCapture(e.pointerId)
+    fingers.set(e.pointerId, e)
+    if (fingers.size > 1) {
+      if (dragging) send(s, ['release', ++seq])
+      dragging = false
+      scrolling = true
+      scroll = 0
+      point(e, 'move', 0, true)
+      return
+    }
+    start = { event: e, button: right ? 2 : e.button, time: performance.now() }
+    setRight(false)
+    if (e.pointerType !== 'touch') {
+      dragging = true
+      point(e, 'down', start.button)
+    }
+  })
+  on(video, 'pointermove', e => {
+    if (panStart?.id === e.pointerId) viewport.scrollTo(panStart.x - e.clientX, panStart.y - e.clientY)
+    if (s.panning || s.pendingDisplay != null || !enabled || video.readyState < 2) return
+    const prev = fingers.get(e.pointerId)
+    if (!prev) {
+      if (e.pointerType === 'mouse' && !fingers.size) point(e, 'move')
+      return
+    }
+    fingers.set(e.pointerId, e)
+    if (scrolling) {
+      if (fingers.size < 2) return
+      scroll += (e.clientY - prev.clientY) / fingers.size
+      const steps = Math.trunc(scroll / 16)
+      if (steps) {
+        send(s, ['scroll', steps])
+        scroll -= steps * 16
+      }
+      return
+    }
+    if (!dragging) {
+      if (Math.hypot(e.clientX - start.event.clientX, e.clientY - start.event.clientY) < 6) return
+      dragging = true
+      point(start.event, 'down', start.button)
+    }
+    point(e, 'move')
+  })
+  on(video, 'pointerup', e => {
+    if (panStart?.id === e.pointerId) panStart = null
+    if (!fingers.delete(e.pointerId) || !start) return
+    if (!scrolling) {
+      const button = !dragging && performance.now() - start.time >= 480 ? 2 : start.button
+      if (!dragging) point(e, 'down', button)
+      point(e, 'up', button)
+    }
+    if (!fingers.size) {
+      start = null
+      dragging = scrolling = false
+    }
+  })
+  for (const event of ['lostpointercapture', 'pointercancel']) {
+    on(video, event, e => {
+      if (panStart?.id === e.pointerId) panStart = null
+      if (fingers.has(e.pointerId)) release()
+    })
+  }
+  on(video, 'wheel', e => {
+    if (s.panning || !ready()) return
+    e.preventDefault()
+    point(e, 'move', 0, true)
+    send(s, ['scroll', -Math.sign(e.deltaY) * 2])
+  })
 
-$('toggle').onclick=()=>{setControl(!live);note(live?'可点击、拖动和输入':'已暂停控制')};
-$('mode').onchange=e=>{send(['mode',+e.target.value]);e.target.blur()};
-$('rc').onclick=()=>{if(permitted()){right=!right;$('rc').classList.toggle('on',right);note(right?'下次点击为右键':'已切回左键')}};
-$('full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await $('room').requestFullscreen()}catch(e){note('此浏览器不支持全屏')}};
-document.querySelectorAll('[data-key]').forEach(b=>b.onclick=()=>{if(permitted()){const k=b.dataset.key;send(['key',k,k,true]);send(['key',k,k,false])}});
-document.querySelectorAll('[data-dir]').forEach(b=>b.onclick=()=>{if(permitted())send(['scroll',+b.dataset.dir])});
-function point(e,action,button=0){
-  const b=canvas.getBoundingClientRect();
-  if(b.width&&b.height)send(['mouse',(e.clientX-b.left)/b.width,(e.clientY-b.top)/b.height,action,button]);
+  function key(e) {
+    if (s.panning || s.pendingDisplay != null || !enabled || video.readyState < 2 || e.isComposing || e.key === 'F11') return
+    if (e.target.matches?.('input,select,textarea') ||
+        (e.target.matches?.('button') && ['Enter', 'Space'].includes(e.code))) return
+    e.preventDefault()
+    if (!e.repeat) send(s, ['key', e.code, e.type === 'keydown'])
+  }
+  on(window, 'keydown', key)
+  on(window, 'keyup', key)
+  on(window, 'blur', release)
+  on(document, 'visibilitychange', () => {
+    if (document.hidden) {
+      control(false)
+      s.stopProbe?.()
+    }
+    visibility(s)
+  })
+  on($('toggle'), 'click', () => { control(!enabled); $('toggle').blur() })
+  on($('right'), 'click', () => {
+    if (ready()) {
+      setRight(!right)
+      note(right ? '下一次点按使用右键' : '已切回左键')
+    }
+  })
+  for (const button of modifiers) {
+    on(button, 'click', () => {
+      if (!ready()) return
+      const pressed = button.getAttribute('aria-pressed') !== 'true'
+      button.setAttribute('aria-pressed', String(pressed))
+      send(s, ['key', button.dataset.mod, pressed])
+    })
+  }
+  for (const button of document.querySelectorAll('[data-key]')) {
+    on(button, 'click', () => { if (ready()) tap(button.dataset.key) })
+  }
+  on($('keys'), 'click', () => {
+    if (!ready()) return
+    $('composer').hidden = false
+    $('typed').focus()
+  })
+  on($('hideKeys'), 'click', () => { $('composer').hidden = true })
+  on($('composer'), 'submit', event => {
+    event.preventDefault()
+    if (!ready()) return
+    const chars = [...$('typed').value]
+    const shortcut = modifiers.some(button => button.getAttribute('aria-pressed') === 'true')
+    if (shortcut && chars.length === 1 && /^[A-Za-z]$/.test(chars[0])) {
+      tap('Key' + chars[0].toUpperCase())
+      release()
+    } else {
+      release()
+      if (!chars.length) tap('Enter')
+      while (chars.length) send(s, ['text', chars.splice(0, 32).join('')])
+    }
+    $('typed').value = ''
+    $('typed').focus()
+  })
+  s.release = release
+  s.syncControl = () => control(s.wantsControl)
+  control(s.wantsControl !== false && !document.hidden)
 }
-canvas.oncontextmenu=e=>e.preventDefault();
-canvas.onpointerdown=e=>{
-  if(!permitted()||!painted||finger||e.button>2)return;
-  e.preventDefault();document.activeElement?.blur();canvas.setPointerCapture(e.pointerId);
-  finger={id:e.pointerId,button:right?2:e.button};right=false;$('rc').classList.remove('on');point(e,'down',finger.button);
-};
-let moved=0;
-canvas.onpointermove=e=>{
-  if(!live||!painted||(finger&&finger.id!==e.pointerId)||(!finger&&e.pointerType!=='mouse'))return;
-  if(active?.channel?.bufferedAmount>8192)return;
-  const now=performance.now();if(now-moved<8)return;moved=now;point(e,'move');
-};
-canvas.onpointerup=e=>{if(finger?.id===e.pointerId){point(e,'up',finger.button);finger=null}};
-canvas.onlostpointercapture=canvas.onpointercancel=e=>{if(finger?.id===e.pointerId)release()};
-canvas.onwheel=e=>{if(live&&painted){e.preventDefault();point(e,'move');send(['scroll',-Math.sign(e.deltaY)*2])}};
-function key(e){
-  if(!live||!painted||e.isComposing||['INPUT','SELECT'].includes(e.target.tagName))return;
-  if(e.key==='F11')return;
-  e.preventDefault();send(['key',e.code||e.key,e.key,e.type==='keydown']);
+
+const ms = n => Number.isFinite(n) ? Math.round(n) + ' ms' : '—'
+
+function selectMode(s, mode) {
+  s.target = mode === 'auto' ? 2 : Number(mode)
+  s.good = s.bad = 0
+  send(s, ['mode', s.target])
 }
-window.addEventListener('keydown',key);window.addEventListener('keyup',key);
-window.addEventListener('blur',release);
-document.addEventListener('visibilitychange',()=>{if(document.hidden){release();if(live)setControl(false)}});
-window.addEventListener('pagehide',()=>{release();finish(active,"已断开")});
-</script></body></html>
+
+function adapt(s, loss, jitter, decode) {
+  if ($('mode').value !== 'auto' || !Number.isFinite(loss)) return
+  // Keep desktop text readable through transient spikes. Only sustained
+  // heavy losses or a deeply buffered stream warrant the lowest resolution.
+  const severe = loss > 8 || jitter > 130
+  const busy = s.target === 2 ? loss > 3 || jitter > 60 || decode > 22 || s.cost > 32 : severe
+  s.bad = busy ? s.bad + 1 : 0
+  s.good = !busy && loss < 1 && !(jitter > 35 || decode > 15 || s.cost > 24) ? s.good + 1 : 0
+  if (s.bad >= 3 && s.target === 2) selectMode(s, 1)
+  else if (s.bad >= 6 && s.target === 1) selectMode(s, 0)
+  else if (s.good >= 10 && s.target < 2) selectMode(s, s.target + 1)
+}
+
+function describeRoute(stats) {
+  for (const stat of stats.values()) {
+    if (stat.type !== 'transport' || !stat.selectedCandidatePairId) continue
+    const pair = stats.get(stat.selectedCandidatePairId)
+    if (!pair) continue
+    const local = stats.get(pair.localCandidateId)
+    const remote = stats.get(pair.remoteCandidateId)
+    if (!local || !remote) continue
+    const relay = [local, remote].find(x => x.candidateType === 'relay')
+    $('route').textContent = relay ? 'TURN ' + (relay.relayProtocol || '中继').toUpperCase() : '直连'
+    $('path').textContent = $('route').textContent
+    $('network').textContent = ms(pair.currentRoundTripTime * 1000)
+  }
+}
+
+async function measure(s) {
+  const now = performance.now()
+  if (document.hidden) return
+  if (video.readyState < 2 && now - s.visibleSince > 12000) return reconnect(s, '未收到视频，请检查 Xorg 和编码器。')
+  if (s.measuring) return
+  s.measuring = true
+  let stats
+  try { stats = await s.pc.getStats() } catch { return } finally { s.measuring = false }
+  if (s !== active) return
+  describeRoute(stats)
+  $('rtt').textContent = ms(s.rtt)
+  $('encode').textContent = (s.encoder || '') + ' ' + ms(s.cost)
+  for (const st of stats.values()) {
+    if (st.type !== 'inbound-rtp' || (st.kind || st.mediaType) !== 'video') continue
+    const prev = s.previous
+    s.previous = st
+    if (!prev || st.id !== prev.id) continue
+    const delta = key => st[key] - prev[key]
+    const perFrame = (time, count) => delta(count) > 0 ? 1000 * delta(time) / delta(count) : NaN
+    const jitter = perFrame('jitterBufferDelay', 'jitterBufferEmittedCount')
+    const decode = perFrame('totalDecodeTime', 'framesDecoded')
+    const lost = Math.max(0, delta('packetsLost'))
+    const loss = 100 * lost / (delta('packetsReceived') + lost)
+    const fps = st.framesPerSecond ?? Math.round(delta('framesDecoded') * 1000 / delta('timestamp'))
+    const rate = Number.isFinite(fps) ? Math.round(fps) + ' fps' : '—'
+    $('summary').textContent = '往返 ' + ms(s.rtt) + ' · ' + rate
+    $('pixels').textContent = video.videoWidth + ' × ' + video.videoHeight
+    $('decode').textContent = ms(jitter) + ' / ' + ms(decode)
+    $('loss').textContent = rate + ' / ' + (Number.isFinite(loss) ? loss.toFixed(1) + '%' : '—')
+    if (delta('framesDecoded') > 0) s.lastFrame = now
+    if (delta('framesDecoded') === 0 && now - s.visibleSince > 1500) {
+      send(s, ['keyframe'])
+      if (now - Math.max(s.lastFrame || 0, s.visibleSince) > 12000) {
+        return reconnect(s, '视频中断，正在重新连接。')
+      }
+    }
+    adapt(s, loss, jitter, decode)
+  }
+}
+
+// Poll only during a user-requested sample. Match alternating black/white
+// blocks in a decoded frame, so neither a pong nor an older frame can count.
+function probe(s) {
+  if (!video.requestVideoFrameCallback || video.readyState < 2) {
+    $('result').textContent = '请在支持视频帧回调的浏览器收到画面后再测。'
+    return
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = 48
+  canvas.height = 16
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  const samples = []
+  let bit = 0, start, callback, deadline, next
+  $('probe').disabled = true
+  $('result').classList.remove('over')
+  $('result').textContent = '正在等待第一个视频标记…'
+
+  function stop(message) {
+    video.cancelVideoFrameCallback(callback)
+    clearTimeout(deadline)
+    clearTimeout(next)
+    send(s, ['probe', null])
+    s.stopProbe = null
+    $('probe').disabled = false
+    $('result').textContent = message
+  }
+  function frame(now, meta) {
+    ctx.drawImage(video, 0, 0, 48, 16, 0, 0, 48, 16)
+    const row = ctx.getImageData(0, 8, 48, 1).data
+    const match = [8, 24, 40].every((x, i) => {
+      const high = i === 1 ? !bit : bit
+      return high ? row[4*x+1] > 180 : row[4*x+1] < 75
+    })
+    if (!match) {
+      callback = video.requestVideoFrameCallback(frame)
+      return
+    }
+    clearTimeout(deadline)
+    const display = meta.expectedDisplayTime ?? now
+    if (start !== null && display >= start) samples.push(display - start)
+    if (samples.length === 20) {
+      samples.sort((a,b) => a-b)
+      const median = (samples[9] + samples[10]) / 2
+      const p95 = samples[18]
+      $('result').classList.toggle('over', p95 > 50)
+      stop('标记回显中位数 ' + ms(median) + '，P95 ' + ms(p95) +
+        (p95 > 50 ? '，超过 50 ms 目标。' : '。') + '不含应用处理时间。')
+      return
+    }
+    $('result').textContent = '回显采样 ' + samples.length + ' / 20'
+    bit = 1 - bit
+    next = setTimeout(() => sample(false), 50 + Math.random() * 50)
+  }
+  function sample(warmup) {
+    start = warmup ? null : performance.now()
+    send(s, ['probe', bit])
+    callback = video.requestVideoFrameCallback(frame)
+    deadline = setTimeout(() => stop('未检测到视频标记，请稍后重试。'), 2500)
+  }
+  s.stopProbe = () => stop('已停止测量。')
+  sample(true)
+}
+
+// A ping on the reliable control stream and a tiny unordered pulse take
+// independent paths through SCTP. A pulse confirms the last ping the host saw.
+function heartbeat(s) {
+  if (active !== s || s.closing || !s.opened) return
+  const stamp = Math.round(performance.now())
+  if (s.channel.bufferedAmount < 4096) send(s, ['ping', stamp])
+  if (s.motion.readyState === 'open') send(s, ['pulse', stamp], true)
+}
+
+function holdInput(s) {
+  if (s.holding || s.closing) return
+  s.holding = true
+  s.syncControl()
+  $('toggle').disabled = true
+  $('toggle').textContent = '恢复中…'
+  if ($('mode').value === 'auto' && s.target === 2) selectMode(s, 1)
+  note('网络波动，已暂停输入，正在恢复…')
+}
+
+function receiveHeartbeat(s, [kind, stamp, a, b, mode, sync]) {
+  if (!s.opened || (kind !== 'pulse' && kind !== 'pong')) return
+  const now = performance.now()
+  const age = now - stamp
+  if (!Number.isFinite(stamp) || age > 3000 || age < -1) return
+  if (kind === 'pong') {
+    s.rtt = Math.max(0, Math.round(age))
+    s.cost = b
+    s.encoder = a
+    s.mode = mode
+  } else {
+    // The pulse alone proves that only the motion stream is working.
+    if (!Number.isFinite(a) || now - a > 3000) return
+    stamp = a
+    sync = b
+  }
+  if (stamp <= s.confirmed) return
+  s.confirmed = stamp
+  if (s.holding || sync) {
+    s.holding = false
+    $('toggle').disabled = false
+    s.syncControl()
+    if (!document.hidden) note(s.wantsControl ? '连接已恢复' : '已恢复画面 · 控制已暂停')
+  }
+}
+
+function visibility(s) {
+  send(s, ['visible', !document.hidden])
+  if (!document.hidden) {
+    s.visibleSince = performance.now()
+    s.previous = null
+    send(s, ['keyframe'])
+    video.play().catch(() => {})
+  }
+  heartbeat(s)
+}
+
+function monitor(s) {
+  if (active !== s || !s.opened) return
+  // Probe first. A backgrounded page may have missed several timer ticks.
+  heartbeat(s)
+  if (document.hidden || active !== s) return
+  const now = performance.now()
+  if (now - s.lastTick > 4000) s.visibleSince = now
+  s.lastTick = now
+  const silence = now - Math.max(s.confirmed, s.visibleSince)
+  if (silence > 3000) holdInput(s)
+  if (silence > 12000) reconnect(s, '控制通道无响应。')
+}
+
+// A per-connection window marker, unrelated to the user's ID or credentials.
+// Only Linux viewers can be running on the captured Xorg desktop.
+function markViewer(s) {
+  if (!/Linux|X11/.test(navigator.userAgent) || /Android/.test(navigator.userAgent)) return ''
+  const tag = hex(crypto.getRandomValues(new Uint8Array(8)))
+  const original = document.title
+  document.title = 'freedesktop [FD-' + tag + '] · 远程桌面'
+  s.cancel.signal.addEventListener('abort', () => {
+    document.title = original
+    $('mirrorHint').hidden = true
+  }, { once: true })
+  return 'a=x-fd-viewer:' + tag + '\r\n'
+}
+
+function updateMirror(s, monitors, current) {
+  const local = monitors.filter(m => m.local).map(m => m.id)
+  const moved = local.includes(current) && !s.localDisplays?.includes(current)
+  s.localDisplays = local
+  const other = monitors.find(m => !m.local)
+  // Move away when the browser moves onto the captured screen. A deliberate
+  // selection of that screen is respected: the host masks just our window.
+  if (moved && other && s.pendingDisplay == null) {
+    switchDisplay(s, other.id)
+    note('已避开控制窗口，切到屏幕 ' + other.id)
+  }
+  const hint = $('mirrorHint')
+  hint.hidden = !(local.length && (current === 0 || local.includes(current)))
+  if (!hint.hidden) hint.textContent = '已遮住本机控制窗口，移开窗口即可查看下方内容'
+}
+
+const $ = id => document.getElementById(id)
+const video = $('screen')
+let active = null, tipTimer
+
+function status(message, error = false) {
+  $('status').textContent = message
+  $('status').classList.toggle('error', error)
+}
+
+function note(message) {
+  clearTimeout(tipTimer)
+  $('tip').textContent = message
+  $('tip').hidden = false
+  tipTimer = setTimeout(() => { $('tip').hidden = true }, 2600)
+}
+
+function fit() {
+  if (!video.videoWidth || !video.videoHeight) return
+  const scale = active?.native ? 1 :
+    Math.min($('stage').clientWidth / video.videoWidth, $('stage').clientHeight / video.videoHeight)
+  video.style.width = Math.floor(video.videoWidth * scale) + 'px'
+  video.style.height = Math.floor(video.videoHeight * scale) + 'px'
+}
+new ResizeObserver(fit).observe($('stage'))
+video.onresize = fit
+video.onloadeddata = fit
+
+function setNative(s, native) {
+  s.release?.()
+  s.native = native
+  setPan(s, false)
+  $('viewport').classList.toggle('native', native)
+  $('zoom').textContent = native ? '适配' : '1:1'
+  $('zoom').title = native ? '适应窗口大小' : '按视频原始像素查看'
+  $('zoom').setAttribute('aria-pressed', String(native))
+  $('pan').hidden = !native
+  $('pan').parentElement.scrollLeft = 0
+  fit()
+  $('viewport').scrollTo(0, 0)
+}
+
+function setPan(s, value) {
+  s.panning = value
+  $('viewport').classList.toggle('panning', value)
+  $('pan').setAttribute('aria-pressed', String(value))
+  $('pan').textContent = value ? '结束平移' : '平移'
+}
+
+function switchDisplay(s, id) {
+  if (s.pendingDisplay != null || id === s.display) return
+  s.release?.()
+  s.pendingDisplay = id
+  $('display').setAttribute('aria-busy', 'true')
+  for (const button of $('display').children) {
+    button.disabled = true
+    if (Number(button.dataset.display) === id) button.setAttribute('aria-busy', 'true')
+  }
+  send(s, ['display', id])
+  // Wait for the host before accepting coordinates for the newly selected screen.
+  s.screenTimer = setTimeout(() => {
+    if (active === s && s.pendingDisplay != null) reconnect(s, '显示器未响应。')
+  }, 5000)
+}
+
+function displayButton(m, current, side = '') {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.dataset.display = m.id
+  button.setAttribute('aria-pressed', String(current === m.id))
+  button.textContent = m.id ? '屏幕 ' + m.id : '全部屏幕'
+  const label = [button.textContent]
+  if (side) {
+    button.dataset.side = side
+    label.push(side + '侧')
+  }
+  if (m.primary) {
+    button.classList.add('primary-screen')
+    label.push('主屏')
+  }
+  if (m.local) {
+    const tag = document.createElement('span')
+    tag.className = 'local-screen'
+    tag.textContent = '本机窗口'
+    button.append(tag)
+    label.push(tag.textContent)
+  }
+  if (m.width && m.height) label.push(m.width + '×' + m.height)
+  button.title = label.join(' · ')
+  button.setAttribute('aria-label', button.title)
+  return button
+}
+
+function displays(s, monitors, current) {
+  const picker = $('display')
+  const horizontal = monitors.length === 2 && monitors[0].left < monitors[1].left
+  const choices = monitors.map((m, i) =>
+    displayButton(m, current, horizontal ? (i === 0 ? '左' : '右') : ''))
+  if (choices.length > 1) choices.push(displayButton({ id: 0 }, current))
+  picker.replaceChildren(...choices)
+  picker.hidden = choices.length < 2
+  picker.setAttribute('aria-busy', 'false')
+  clearTimeout(s.screenTimer)
+  s.pendingDisplay = null
+  if (s.display !== current) {
+    $('viewport').scrollTo(0, 0)
+    picker.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  s.display = current
+  const preferred = s.preferredDisplay
+  s.preferredDisplay = null
+  if (preferred != null && current !== preferred && monitors.some(m => m.id === preferred && !m.local)) {
+    switchDisplay(s, preferred)
+  }
+  if (typeof updateMirror === 'function') updateMirror(s, monitors, current)
+}
+
+function send(s, data, motion = false) {
+  if (!s || active !== s) return
+  const ch = motion && s.motion?.readyState === 'open' ? s.motion : s.channel
+  if (ch?.readyState !== 'open' || (motion && ch.bufferedAmount > 1200)) return
+  if (ch.bufferedAmount > 65536) return reconnect(s, '控制通道已阻塞。')
+  try { ch.send(JSON.stringify(data)) } catch { reconnect(s, '控制通道已关闭。') }
+}
+
+function opened(s) {
+  if (active !== s) return
+  clearTimeout(s.deadline)
+  clearTimeout(s.expiry)
+  s.opened = s.lastTick = s.visibleSince = s.confirmed = performance.now()
+  $('toggle').disabled = false
+  $('gate').hidden = true
+  $('room').hidden = false
+  $('route').textContent = 'WebRTC'
+  $('summary').textContent = '连接详情'
+  for (const el of document.querySelectorAll('dd')) el.textContent = '—'
+  $('path').textContent = 'WebRTC'
+  $('result').textContent = '测量控制消息发出到视频标记显示的时间。左上角会短暂闪烁，不含应用处理时间。'
+  $('result').classList.remove('over')
+  setNative(s, !!s.native)
+  bindInput(s)
+  selectMode(s, $('mode').value)
+  if (s.attempt) note(s.wantsControl ? '已重新连接' : '已重新连接 · 控制已暂停')
+  else note(navigator.maxTouchPoints ? '点按左键 · 长按右键 · 双指滚动' : '已连接 · 可操作')
+  visibility(s)
+  s.watch = setInterval(() => monitor(s), 1000)
+  s.timer = setInterval(() => measure(s), 1000)
+  measure(s)
+}
+
+function panel(open) {
+  $('panel').hidden = !open
+  $('metrics').setAttribute('aria-expanded', String(open))
+  if (!open) active?.stopProbe?.()
+}
+
+function retire(s, logout) {
+  s.closing = true
+  panel(false)
+  s.release?.()
+  if (logout && s.opened) send(s, ['bye'])
+  active = null
+  s.resume = null
+  clearTimeout(s.deadline)
+  clearTimeout(s.expiry)
+  clearTimeout(s.retry)
+  clearTimeout(s.screenTimer)
+  clearInterval(s.watch)
+  clearInterval(s.timer)
+  s.cancel.abort()
+  s.pc?.close()
+  video.srcObject = null
+  $('display').hidden = true
+  $('display').replaceChildren()
+  $('display').removeAttribute('aria-busy')
+  $('room').hidden = $('composer').hidden = true
+  $('gate').hidden = false
+  $('typed').value = ''
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+}
+
+function finish(s, message, error = true) {
+  if (!s || s !== active || s.closing) return
+  retire(s, true)
+  $('cancel').hidden = true
+  $('go').hidden = $('username').disabled = $('password').disabled = false
+  status(message, error)
+  if (error) $('password').focus()
+}
+
+const backoff = [500, 1800, 4000, 8000, 10000]
+
+function reconnect(s, reason) {
+  if (active !== s || s.closing) return
+  if (!s.resume) return finish(s, reason)
+  const stable = s.opened && performance.now() - s.opened >= 30000
+  const index = stable ? 0 : s.attempt || 0
+  const until = stable || !s.until ? Date.now() + 55000 : s.until
+  const failed = '自动重连未成功，请检查主机和网络后重新登录。'
+  if (index >= backoff.length || Date.now() >= until) return finish(s, failed)
+  const next = {
+    cancel: new AbortController(), resume: s.resume, attempt: index + 1, until,
+    native: s.native, preferredDisplay: s.pendingDisplay ?? s.display ?? s.preferredDisplay,
+    wantsControl: !!s.wantsControl && !document.hidden
+  }
+  retire(s, false)
+  active = next
+  next.expiry = setTimeout(() => finish(next, failed), until - Date.now())
+  status('连接中断，正在自动重连 ' + next.attempt + ' / ' + backoff.length)
+  const retry = () => {
+    if (next !== active) return
+    if (Date.now() >= until) return finish(next, failed)
+    if (document.hidden || navigator.onLine === false) {
+      next.wantsControl = false
+      status('等待网页回到前台或网络恢复…')
+      next.retry = setTimeout(retry, 1000)
+      return
+    }
+    next.deadline = setTimeout(() => reconnect(next, failed), 20000)
+    connect(next).catch(error => {
+      if (error instanceof LoginExpired) finish(next, error.message)
+      else reconnect(next, failed)
+    })
+  }
+  next.retry = setTimeout(retry, backoff[index])
+}
+
+function start() {
+  if (active) return
+  const s = active = { cancel: new AbortController() }
+  const username = $('username').value.trim()
+  const password = $('password').value
+  $('password').value = ''
+  $('username').disabled = $('password').disabled = $('go').hidden = true
+  $('cancel').hidden = false
+  status('正在联系 Linux 主机…')
+  s.deadline = setTimeout(() => finish(s, '连接超时，请检查用户名、密码和主机状态。'), 38000)
+  connect(s, username, password).catch(error => {
+    finish(s, error instanceof TypeError ? '无法连接信令服务，请检查网络。' : error.message)
+  })
+}
+
+$('password').oninput = () => {
+  if (!active && $('username').value.trim() && /^[0-9]{6}$/.test($('password').value)) $('join').requestSubmit()
+}
+$('join').onsubmit = event => { event.preventDefault(); start() }
+$('cancel').onclick = () => finish(active, '已取消。', false)
+$('bye').onclick = () => finish(active, '已断开连接。', false)
+$('metrics').onclick = () => panel($('panel').hidden)
+$('dismiss').onclick = () => panel(false)
+$('probe').onclick = () => probe(active)
+$('display').onclick = event => {
+  const button = event.target.closest('button[data-display]')
+  if (!active?.opened || !button || button.disabled) return
+  button.blur()
+  switchDisplay(active, Number(button.dataset.display))
+}
+function toggleZoom() {
+  if (!active?.opened) return
+  $('zoom').blur()
+  setNative(active, !active.native)
+  if (active.native) note('已按视频像素显示 · 点「平移」拖动画面')
+}
+function togglePan() {
+  if (!active?.native) return
+  $('pan').blur()
+  active.release()
+  setPan(active, !active.panning)
+  note(active.panning ? '拖动画面，点「结束平移」继续操作' : '已退出平移')
+}
+// A tap just after a scroll can have pointerup but no synthesized click.
+// Handle touch on release and leave clicks to the mouse and keyboard.
+function viewportButton(id, action) {
+  const button = $(id)
+  button.onpointerup = event => {
+    if (event.pointerType !== 'touch' || !event.isPrimary) return
+    const target = document.elementFromPoint(event.clientX, event.clientY)
+    if (button.contains(target)) action()
+  }
+  button.onclick = event => {
+    if (event.pointerType !== 'touch' && !event.sourceCapabilities?.firesTouchEvents) action()
+  }
+}
+viewportButton('zoom', toggleZoom)
+viewportButton('pan', togglePan)
+$('mode').onchange = event => { selectMode(active, event.target.value); event.target.blur() }
+$('full').onclick = async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen()
+    else await $('room').requestFullscreen()
+  } catch { note('此浏览器不支持页面全屏，请横屏使用') }
+}
+window.addEventListener('pagehide', () => finish(active, '已断开连接。', false))
+</script>
+</body>
+</html>
